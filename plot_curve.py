@@ -3,9 +3,7 @@ import re
 import os
 import numpy as np
 
-# 设置中文显示
-plt.rcParams['font.sans-serif'] = ['SimHei', 'DejaVu Sans']  # 尝试使用 SimHei，如果不存在则回退
-plt.rcParams['axes.unicode_minus'] = False  # 解决负号显示问题
+
 
 LOG_PATH = "/home/yhm/easy_rl_study/MAPF/logs/training_log.txt"
 SAVE_DIR = "/home/yhm/easy_rl_study/MAPF/logs/plots"
@@ -87,8 +85,6 @@ def parse_log(filepath):
 
 def smooth(scalars, weight=0.9):
     """平滑曲线 (类 Tensorboard 平滑)"""
-    if not scalars:
-        return []
     last = scalars[0]
     smoothed = []
     for point in scalars:
@@ -112,23 +108,21 @@ def plot_training_curves(data):
     # 奖励曲线
     color = 'tab:blue'
     ax1.set_xlabel('Episode')
-    ax1.set_ylabel('奖励 (Reward)', color=color)
-    ax1.plot(episodes, smooth(data["reward"]), color=color, alpha=0.3, label='原始奖励')
-    ax1.plot(episodes, smooth(data["reward"], 0.99), color=color, linewidth=2, label='平滑奖励')
+    ax1.set_ylabel('Reward', color=color)
+    ax1.plot(episodes, smooth(data["reward"]), color=color, alpha=0.3, label='Raw Reward')
+    ax1.plot(episodes, smooth(data["reward"], 0.99), color=color, linewidth=2, label='Smoothed Reward')
     ax1.tick_params(axis='y', labelcolor=color)
-    ax1.legend(loc='upper left')
     
     # 成功率曲线 (右轴)
     ax2 = ax1.twinx()
     color = 'tab:orange'
-    ax2.set_ylabel('成功率 (Success Rate)', color=color)
+    ax2.set_ylabel('Success Rate', color=color)
     ax2.plot(episodes, smooth(data["success"]), color=color, alpha=0.3)
-    ax2.plot(episodes, smooth(data["success"], 0.99), color=color, linewidth=2, label='平滑成功率')
+    ax2.plot(episodes, smooth(data["success"], 0.99), color=color, linewidth=2, label='Smoothed Success')
     ax2.tick_params(axis='y', labelcolor=color)
     ax2.set_ylim(0, 1.1)
-    ax2.legend(loc='upper right')
     
-    plt.title("训练表现：奖励与成功率")
+    plt.title("Training Performance: Reward & Success Rate")
     fig.tight_layout()
     plt.savefig(f"{SAVE_DIR}/training_performance.png")
     plt.close()
@@ -138,15 +132,15 @@ def plot_training_curves(data):
     
     # 碰撞
     ax1.plot(episodes, smooth(data["collisions"], 0.95), 'r-')
-    ax1.set_ylabel('碰撞次数 (Collisions)')
-    ax1.set_title('训练过程：碰撞次数')
+    ax1.set_ylabel('Collisions')
+    ax1.set_title('Collision Count')
     ax1.grid(True, alpha=0.3)
     
     # 步数
     ax2.plot(episodes, smooth(data["steps"], 0.95), 'g-')
-    ax2.set_ylabel('步数 (Steps)')
+    ax2.set_ylabel('Steps')
     ax2.set_xlabel('Episode')
-    ax2.set_title('训练过程：回合步数')
+    ax2.set_title('Steps to Finish')
     ax2.grid(True, alpha=0.3)
     
     plt.tight_layout()
@@ -167,11 +161,11 @@ def plot_evaluation_curves(data):
     
     # 成功率曲线
     plt.figure(figsize=(10, 5))
-    plt.plot(evaluate_episodes, smooth(data["evaluate_success"]), 'b-', alpha=0.3, label='实际成功率')
-    plt.plot(evaluate_episodes, smooth(data["evaluate_success"], 0.99), 'b-', linewidth=2, label='平均成功率')
-    plt.xlabel('评估轮次 (Evaluation Episode)')
-    plt.ylabel('成功率')
-    plt.title('评估过程：成功率曲线')
+    plt.plot(evaluate_episodes, smooth(data["evaluate_success"]), 'b-', alpha=0.3, label='Real Success Rate')
+    plt.plot(evaluate_episodes, smooth(data["evaluate_success"], 0.99), 'b-', linewidth=2, label='Average Success Rate')
+    plt.xlabel('Evaluation Episode')
+    plt.ylabel('Evaluation Success Rate')
+    plt.title('Evaluation Success Rate Over Time')
     plt.ylim(0, 1.0)
     plt.grid(True, alpha=0.3)
     plt.legend()
@@ -180,11 +174,11 @@ def plot_evaluation_curves(data):
 
     # 步数曲线
     plt.figure(figsize=(10, 5))
-    # plt.plot(evaluate_episodes, smooth(data["evaluate_steps"]), 'g-', alpha=0.3, label='实际步数')
-    plt.plot(evaluate_episodes, smooth(data["evaluate_steps"], 0.99), 'g-', linewidth=2, label='平均步数')    
-    plt.xlabel('评估轮次 (Evaluation Episode)')
-    plt.ylabel('平均步数')
-    plt.title('评估过程：平均步数曲线')
+    # plt.plot(evaluate_episodes, smooth(data["evaluate_steps"]), 'g-', alpha=0.3, label='Real Eval Steps')
+    plt.plot(evaluate_episodes, smooth(data["evaluate_steps"], 0.99), 'g-', linewidth=2, label='Average Eval Steps')    
+    plt.xlabel('Evaluation Episode')
+    plt.ylabel('Average Steps')
+    plt.title('Evaluation Average Steps Over Time')
     plt.grid(True, alpha=0.3)
     plt.legend()
     plt.savefig(f"{SAVE_DIR}/evaluation_average_steps.png")
@@ -192,11 +186,11 @@ def plot_evaluation_curves(data):
     
     # 奖励曲线
     plt.figure(figsize=(10, 5))
-    plt.plot(evaluate_episodes, smooth(data["evaluate_reward"]), 'm-', alpha=0.3, label='实际奖励')
-    plt.plot(evaluate_episodes, smooth(data["evaluate_reward"], 0.99), 'm-', linewidth=2, label='平均奖励')
-    plt.xlabel('评估轮次 (Evaluation Episode)')
-    plt.ylabel('平均奖励')
-    plt.title('评估过程：平均奖励曲线')
+    plt.plot(evaluate_episodes, smooth(data["evaluate_reward"]), 'm-', alpha=0.3, label='Real Eval Reward')
+    plt.plot(evaluate_episodes, smooth(data["evaluate_reward"], 0.99), 'm-', linewidth=2, label='Average Eval Reward')
+    plt.xlabel('Evaluation Episode')
+    plt.ylabel('Average Reward')
+    plt.title('Evaluation Average Reward Over Time')
     plt.grid(True, alpha=0.3)
     plt.legend()
     plt.savefig(f"{SAVE_DIR}/evaluation_average_reward.png")

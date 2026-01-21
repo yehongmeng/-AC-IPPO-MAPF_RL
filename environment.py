@@ -259,6 +259,9 @@ class MARLPathfindingEnv:
     def _get_guidance_action(self, agent_id, current_pos):
         """
         查表获取最佳动作 (O(1) 复杂度)
+        改进：
+        1. 动态避障：避开已到达的智能体（视为墙）
+        2. 缓解拥堵：倾向于选择没有人占据的格子
         """
         curr_x, curr_y = current_pos
         goal_pos = self.agent_goals[agent_id]
@@ -268,23 +271,55 @@ class MARLPathfindingEnv:
             
         d_map = self.heuristic_maps[agent_id]
         
-        # 找四周距离值最小的格子
+        # 获取所有已到达智能体的位置集合 (只有已到达的才是死障碍)
+        reached_positions = set()
+        for i in range(self.num_agents):
+            if self.agent_reached[i]:
+                reached_positions.add(self.agent_positions[i])
+                
+        # 获取当前所有智能体的位置 (用于软避障)
+        all_positions = set(self.agent_positions)
+
         best_action = 0
-        min_dist = np.inf
+        min_score = float('inf')
         
         for action, (dx, dy) in config.ACTION_TO_DELTA.items():
             if action == 0: continue
             
             next_x, next_y = curr_x + dx, curr_y + dy
             
-            if 0 <= next_x < self.map_size and 0 <= next_y < self.map_size:
-                # 只需要查 d_map，不需要算
-                dist = d_map[next_y, next_x]
-                if dist < min_dist:
-                    min_dist = dist
-                    best_action = action
+            # 1. 基础检查：越界或撞墙
+            if not (0 <= next_x < self.map_size and 0 <= next_y < self.map_size):
+                continue
+            if self.map[next_y, next_x] == 1:
+                continue
+                
+            # 2. 绝对避障：如果有“已到达”的智能体挡路，绝对不走这边
+            if (next_x, next_y) in reached_positions:
+                continue
+                
+            # 3. 获取到达终点的真实剩余步数
+            dist = d_map[next_y, next_x]
+            if dist == np.inf: # 不可达
+                continue
+                
+            # 4. 软避障评分：Dist + 拥堵惩罚
+            # 如果某格子被人占了（哪怕是还没到达的人），加一点惩罚分
+            # 作用：如果有两条路，路A(5步, 有人), 路B(6步, 没人)
+            # 原始逻辑选A -> 撞车 -> 拥堵
+            # 新逻辑选B -> 绕路 -> 流畅
+            occupation_penalty = 0
+            if (next_x, next_y) in all_positions:
+                occupation_penalty = 2.0  # 相当于即使绕路2步，也比排队强
+                
+            score = dist + occupation_penalty
+            
+            if score < min_score:
+                min_score = score
+                best_action = action
                     
         return best_action
+
 
     
     def _detect_collisions(self, agent_old_positions,new_positions):
@@ -397,10 +432,21 @@ class MARLPathfindingEnv:
                 rewards.append(0.0)
                 continue
             
-            # 2. 距离改善奖励
-            old_dist = self._manhattan_distance(agent_old_positions[i], self.agent_goals[i])
-            new_dist = self._manhattan_distance(self.agent_positions[i], self.agent_goals[i])
-            dist_delta = old_dist - new_dist  # 正值表示靠近目标
+            # 2. 距离改善奖励 (修改：使用 BFS 真实路径距离替代曼哈顿距离)
+            # 解决智能体不敢绕路的问题
+            old_x, old_y = agent_old_positions[i]
+            x, y = self.agent_positions[i]
+            
+            # 获取 BFS 距离 (注意 map 索引用 [y, x])
+            # 使用 min 防止 inf 导致的计算错误
+            old_real_dist = self.heuristic_maps[i][old_y, old_x]
+            if np.isinf(old_real_dist): old_real_dist = 500.0 # 设为一个较大值
+            
+            new_real_dist = self.heuristic_maps[i][y, x]
+            if np.isinf(new_real_dist): new_real_dist = 500.0
+            
+            dist_delta = old_real_dist - new_real_dist  # 正值表示在真实路径上靠近目标
+            
             reward += config.REWARD_DISTANCE_SCALE * dist_delta
             
             # 3. 碰撞惩罚
