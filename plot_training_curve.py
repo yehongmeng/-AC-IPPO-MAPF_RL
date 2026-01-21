@@ -3,19 +3,28 @@ import re
 import os
 import numpy as np
 
+
+
 LOG_PATH = "/home/yhm/easy_rl_study/MAPF/logs/training_log.txt"
 SAVE_DIR = "/home/yhm/easy_rl_study/MAPF/logs/plots"
 
 def parse_log(filepath):
     """解析日志文件，提取数据"""
     data = {
+        # 训练数据分割
         "episode": [],
         "reward": [],
         "success": [],
         "collisions": [],
         "steps": [],
         "avg_reward_100": [],
-        "avg_success_100": []
+        "avg_success_100": [],
+
+        # 评估数据分割
+        "evaluate_episode": [],
+        "evaluate_steps":[],
+        "evaluate_success":[],
+        "evaluate_reward":[],
     }
     
     # 正则表达式匹配日志行
@@ -55,6 +64,23 @@ def parse_log(filepath):
                 except Exception as e:
                     print(f"解析错误行: {line}\n原因: {e}")
                     continue
+
+            if "成功率" in line  and "|" in line and "平均奖励" in line:
+                try:
+                    parts = line.split('|')
+                    evaluate_episode_part = parts[0].strip().split('(')[1].strip().split(' ')[1]  # "评估 (Episode 50)" -> "50"
+                    evaluate_step_part = parts[2].strip().split(':')[1].strip()  # "平均步数: 123.4" -> "123.4"
+                    evaluate_success_part = parts[1].strip().split(':')[1].strip() # "成功率: 0.85" -> "0.85"
+                    evaluate_reward_part = parts[3].strip().split(':')[1].strip()  # "平均奖励: 123.45" -> "123.45"
+                    data["evaluate_episode"].append(int(evaluate_episode_part.strip(')')))
+                    data["evaluate_steps"].append(float(evaluate_step_part))
+                    data["evaluate_success"].append(float(evaluate_success_part))
+                    data["evaluate_reward"].append(float(evaluate_reward_part))
+
+                    
+                except Exception as e:
+                    print(f"解析错误行: {line}\n原因: {e}")
+                    continue
     return data
 
 def smooth(scalars, weight=0.9):
@@ -67,7 +93,7 @@ def smooth(scalars, weight=0.9):
         last = smoothed_val
     return smoothed
 
-def plot_curves(data):
+def plot_training_curves(data):
     if not data["episode"]:
         print("无数据可绘")
         return
@@ -123,6 +149,56 @@ def plot_curves(data):
     
     print(f"绘图完成！图像已保存至 {SAVE_DIR}")
 
+
+def plot_evaluation_curves(data):
+    if not data["evaluate_success"]:
+        print("无评估数据可绘")
+        return
+
+    os.makedirs(SAVE_DIR, exist_ok=True)
+    
+    evaluate_episodes = data["evaluate_episode"]
+    
+    # 成功率曲线
+    plt.figure(figsize=(10, 5))
+    plt.plot(evaluate_episodes, smooth(data["evaluate_success"]), 'b-', alpha=0.3, label='Real Success Rate')
+    plt.plot(evaluate_episodes, smooth(data["evaluate_success"], 0.99), 'b-', linewidth=2, label='Average Success Rate')
+    plt.xlabel('Evaluation Episode')
+    plt.ylabel('Evaluation Success Rate')
+    plt.title('Evaluation Success Rate Over Time')
+    plt.ylim(0, 1.0)
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.savefig(f"{SAVE_DIR}/evaluation_success_rate.png")
+    plt.close()
+
+    # 步数曲线
+    plt.figure(figsize=(10, 5))
+    # plt.plot(evaluate_episodes, smooth(data["evaluate_steps"]), 'g-', alpha=0.3, label='Real Eval Steps')
+    plt.plot(evaluate_episodes, smooth(data["evaluate_steps"], 0.99), 'g-', linewidth=2, label='Average Eval Steps')    
+    plt.xlabel('Evaluation Episode')
+    plt.ylabel('Average Steps')
+    plt.title('Evaluation Average Steps Over Time')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.savefig(f"{SAVE_DIR}/evaluation_average_steps.png")
+    plt.close()
+    
+    # 奖励曲线
+    plt.figure(figsize=(10, 5))
+    plt.plot(evaluate_episodes, smooth(data["evaluate_reward"]), 'm-', alpha=0.3, label='Real Eval Reward')
+    plt.plot(evaluate_episodes, smooth(data["evaluate_reward"], 0.99), 'm-', linewidth=2, label='Average Eval Reward')
+    plt.xlabel('Evaluation Episode')
+    plt.ylabel('Average Reward')
+    plt.title('Evaluation Average Reward Over Time')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.savefig(f"{SAVE_DIR}/evaluation_average_reward.png")
+    plt.close()
+    
+    print(f"评估绘图完成！图像已保存至 {SAVE_DIR}")
+
 if __name__ == "__main__":
     data = parse_log(LOG_PATH)
-    plot_curves(data)
+    plot_training_curves(data)
+    plot_evaluation_curves(data)
