@@ -108,6 +108,9 @@ class MARLPathfindingEnv:
             # 终点：从空地中选择（确保不与起点重叠）
             goal_y, goal_x = free_cells[i * 2 + 1]
             self.agent_goals.append((goal_x, goal_y))
+            
+        # 初始化 agent_old_positions 为当前位置
+        self.agent_old_positions = [pos for pos in self.agent_positions]
     
     
     def step(self, actions):
@@ -139,17 +142,17 @@ class MARLPathfindingEnv:
         has_new = True
         while has_new:
             has_new = False
-            blocked = set()
+            blocked = set()     # 被占据的位置集合
             for i in range(self.num_agents):
                 if self.agent_reached[i] or collision_flags[i]:
-                    blocked.add(agent_old_positions[i])  # 位置被占
+                    blocked.add(agent_old_positions[i])  # 把被迫停下/已到达的人的位置加入阻塞集合
 
             for i in range(self.num_agents):
                 if self.agent_reached[i] or collision_flags[i]:
-                    continue
-                if new_positions[i] in blocked:
+                    continue            # 已到达或已标记碰撞的跳过
+                if new_positions[i] in blocked:     # 新位置被阻塞
                     collision_flags[i] = True
-                    has_new = True        
+                    has_new = True        # 继续检查，可能引发连锁反应
         
         # 3. 执行移动：有碰撞的 agent 停在原地
         for i in range(self.num_agents):
@@ -280,8 +283,11 @@ class MARLPathfindingEnv:
         # 获取当前所有智能体的位置 (用于软避障)
         all_positions = set(self.agent_positions)
 
+        # 获取上一步的位置 (用于防止回头)
+        prev_pos = self.agent_old_positions[agent_id] if hasattr(self, 'agent_old_positions') and self.agent_old_positions else None
+
         best_action = 0
-        min_score = float('inf')
+        min_score = float('inf')    # 初始化为无穷大
         
         for action, (dx, dy) in config.ACTION_TO_DELTA.items():
             if action == 0: continue
@@ -291,7 +297,7 @@ class MARLPathfindingEnv:
             # 1. 基础检查：越界或撞墙
             if not (0 <= next_x < self.map_size and 0 <= next_y < self.map_size):
                 continue
-            if self.map[next_y, next_x] == 1:
+            if self.map[next_y, next_x] == 1:       # 障碍物
                 continue
                 
             # 2. 绝对避障：如果有“已到达”的智能体挡路，绝对不走这边
@@ -303,16 +309,18 @@ class MARLPathfindingEnv:
             if dist == np.inf: # 不可达
                 continue
                 
-            # 4. 软避障评分：Dist + 拥堵惩罚
-            # 如果某格子被人占了（哪怕是还没到达的人），加一点惩罚分
-            # 作用：如果有两条路，路A(5步, 有人), 路B(6步, 没人)
-            # 原始逻辑选A -> 撞车 -> 拥堵
-            # 新逻辑选B -> 绕路 -> 流畅
-            occupation_penalty = 0
-            if (next_x, next_y) in all_positions:
-                occupation_penalty = 2.0  # 相当于即使绕路2步，也比排队强
+            # 4. 软避障评分：Dist + 拥堵惩罚 + 回头惩罚
+            penalty = 0.0
+            
+            # A. 拥堵惩罚：如果某格子被人占了（哪怕是还没到达的人），加一点惩罚分
+            if (next_x, next_y) in all_positions:   # 如果下一步的位置被其他智能体占据
+                penalty += 3.0  # 相当于即使绕路2步，也比排队强
                 
-            score = dist + occupation_penalty
+            # B. 回头惩罚：不要轻易回到上一步的位置 (防止 AB 振荡)
+            if prev_pos and (next_x, next_y) == prev_pos:
+                penalty += 10.0  # 即使回头路近，也宁愿不回头
+                
+            score = dist + penalty
             
             if score < min_score:
                 min_score = score
@@ -440,7 +448,7 @@ class MARLPathfindingEnv:
             # 获取 BFS 距离 (注意 map 索引用 [y, x])
             # 使用 min 防止 inf 导致的计算错误
             old_real_dist = self.heuristic_maps[i][old_y, old_x]
-            if np.isinf(old_real_dist): old_real_dist = 500.0 # 设为一个较大值
+            if np.isinf(old_real_dist): old_real_dist = 500.0 # np.isinf():判断是否无穷大，是，则设为一个较大值
             
             new_real_dist = self.heuristic_maps[i][y, x]
             if np.isinf(new_real_dist): new_real_dist = 500.0
@@ -468,6 +476,10 @@ class MARLPathfindingEnv:
                 total_stay_penalty = max(total_stay_penalty, -10.0)
                 
                 reward += total_stay_penalty
+            
+            # # 振荡徘徊惩罚
+            # if self.stagnation_counters[i] >= 2:    # 连续两步没动
+            #     reward -= 10.0  # 每步额外扣1分，直到移动为止
 
             
             # 5. 时间惩罚（每步都扣）
