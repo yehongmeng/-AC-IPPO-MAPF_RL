@@ -1,0 +1,16 @@
+# Python compilation
+__pycache__/
+*.py[cod]
+
+# Logs & Models (don't commit heavy files)
+logs/
+models/
+test_output/
+videos/
+
+# IDE settings
+.vscode/
+.idea/
+
+# OS specific
+.DS_Store

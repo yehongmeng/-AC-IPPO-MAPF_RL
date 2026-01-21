@@ -1,0 +1,614 @@
+"""
+环境实现：多智能体路径规划环境
+功能：
+1. 地图生成（障碍物、起点、终点）
+2. 环境交互（reset, step）
+3. 碰撞检测
+4. 局部观测生成
+"""
+
+import numpy as np
+from collections import deque
+from config import config
+
+
+class MARLPathfindingEnv:
+    """多智能体路径规划环境类"""
+    
+    def __init__(self):
+        """初始化环境"""
+        # 地图配置
+        self.map_size = config.MAP_SIZE
+        self.num_agents = config.NUM_AGENTS
+        self.num_obstacles = config.NUM_OBSTACLES
+        self.view_range = config.VIEW_RANGE
+        
+        # 环境状态
+        self.map = None              # 地图：numpy 数组 (MAP_SIZE, MAP_SIZE)
+        self.agent_positions = None  # 所有 agent 当前位置：list of (x, y)
+        self.agent_old_positions = None  # 所有 agent 上一步位置：list of (x, y)
+        self.agent_goals = None      # 所有 agent 目标位置：list of (x, y)
+        self.agent_reached = None    # 每个 agent 是否到达目标：list of bool
+        
+        # 步数计数
+        self.current_step = 0
+        self.max_steps = config.MAX_EPISODE_STEPS
+        
+        # 初始化地图（在 reset 中会重新生成）
+        self.reset()
+    
+    
+    def reset(self):
+        """
+        重置环境，生成新地图
+        返回：
+            observations: list of numpy arrays, 每个 agent 的初始观测 [num_agents, obs_dim]
+        """
+        # 1. 创建空地图（0 表示空地）
+        self.map = np.zeros((self.map_size, self.map_size), dtype=np.int32)
+        
+        # 2. 随机生成障碍物（1 表示障碍物）
+        self._generate_obstacles()
+        
+        # 3. 随机生成每个 agent 的起点和终点
+        self._generate_start_and_goals()
+
+        # === 新增：预计算距离场 ===
+        self._compute_heuristic_maps()
+        
+        # 4. 初始化 agent 状态
+        self.agent_reached = [False] * self.num_agents
+        self.current_step = 0
+
+        # ===新增：初始化滞留计数器 ===
+        self.stagnation_counters = [0] * self.num_agents
+        
+        # 5. 生成初始观测
+        observations = self._get_observations()
+        
+        return observations
+    
+    
+    def _generate_obstacles(self):
+        """
+        随机生成障碍物
+        策略：在地图上随机选择位置放置障碍物
+        """
+        obstacle_count = 0
+        while obstacle_count < self.num_obstacles:
+            x = np.random.randint(0, self.map_size)
+            y = np.random.randint(0, self.map_size)
+            
+            # 如果该位置是空地，则放置障碍物
+            if self.map[y, x] == 0:
+                self.map[y, x] = 1  # 1 表示障碍物
+                obstacle_count += 1
+    
+    
+    def _generate_start_and_goals(self):
+        """
+        为每个 agent 生成起点和终点
+        约束：起点和终点不能在障碍物上，且不能重叠
+        """
+        self.agent_positions = []
+        self.agent_goals = []
+        
+        # 获取所有空地的坐标
+        free_cells = np.argwhere(self.map == 0)  # 获取map == 0的位置坐标
+        
+        # 随机打乱空地坐标
+        np.random.shuffle(free_cells)
+        
+        # 为每个 agent 分配起点和终点
+        for i in range(self.num_agents):
+            # 起点：从空地中选择
+            start_y, start_x = free_cells[i * 2]
+            self.agent_positions.append((start_x, start_y))
+            
+            # 终点：从空地中选择（确保不与起点重叠）
+            goal_y, goal_x = free_cells[i * 2 + 1]
+            self.agent_goals.append((goal_x, goal_y))
+    
+    
+    def step(self, actions):
+        """
+        执行一步环境交互
+        
+        参数：
+            actions: list of int, 每个 agent 的动作 [num_agents]
+        
+        返回：
+            observations: list of numpy arrays, 新观测 [num_agents, obs_dim]
+            rewards: list of float, 每个 agent 的奖励 [num_agents]
+            dones: list of bool, 每个 agent 是否结束 [num_agents]
+            info: dict, 额外信息（如碰撞次数）
+        """
+        self.current_step += 1
+        
+        # 记录旧位置（用于计算距离奖励）
+        agent_old_positions = [pos for pos in self.agent_positions]
+        
+        # 1. 计算所有 agent 的新位置（先不实际移动）
+        new_positions = self._compute_new_positions(actions)
+        
+        # 2. 碰撞检测：检测哪些 agent 会发生碰撞
+        collision_flags = self._detect_collisions(agent_old_positions,new_positions)
+
+
+        # 2.5) 级联碰撞：被迫停下/已到达的人所在格子视为“墙”
+        has_new = True
+        while has_new:
+            has_new = False
+            blocked = set()
+            for i in range(self.num_agents):
+                if self.agent_reached[i] or collision_flags[i]:
+                    blocked.add(agent_old_positions[i])  # 这些人本轮不动，位置被占
+
+            for i in range(self.num_agents):
+                if self.agent_reached[i] or collision_flags[i]:
+                    continue
+                if new_positions[i] in blocked:
+                    collision_flags[i] = True
+                    has_new = True        
+        
+        # 3. 执行移动：有碰撞的 agent 停在原地
+        for i in range(self.num_agents):
+            if not collision_flags[i] and not self.agent_reached[i]:
+                self.agent_positions[i] = new_positions[i]
+        
+        # 4. 检查是否到达目标
+        for i in range(self.num_agents):
+            if not self.agent_reached[i]:
+                if self.agent_positions[i] == self.agent_goals[i]:
+                    self.agent_reached[i] = True
+
+        # === 新增：更新滞留计数器 ===
+        for i in range(self.num_agents):
+            # 如果没有到达终点，且本轮位置没有变化
+            if not self.agent_reached[i]:
+                # 修正：使用局部变量 agent_old_positions，而不是 self.agent_old_positions
+                if self.agent_positions[i] == agent_old_positions[i]:
+                    self.stagnation_counters[i] += 1
+                else:
+                    self.stagnation_counters[i] = 0  # 一旦移动，惩罚重置
+            else:
+                self.stagnation_counters[i] = 0  # 到达目标后，不计数，惩罚重置
+        
+        # 5. 计算奖励
+        rewards = self._compute_rewards(agent_old_positions, actions, collision_flags)
+        
+        # 6. 判断是否结束
+        dones = self._check_done()
+        
+        # 7. 获取新观测
+        observations = self._get_observations()
+        
+        # 8. 额外信息
+        info = {
+            'collision_count': sum(collision_flags),
+            'agents_reached': sum(self.agent_reached),
+            'step': self.current_step
+        }
+        
+        return observations, rewards, dones, info
+    
+    
+    def _compute_new_positions(self, actions):
+        """
+        根据动作计算新位置（不考虑碰撞）
+        
+        参数：
+            actions: list of int, 每个 agent 的动作
+        
+        返回：
+            new_positions: list of (x, y), 每个 agent 的新位置
+        """
+        new_positions = []
+        
+        for i in range(self.num_agents):
+            if self.agent_reached[i]:
+                # 已到达目标的 agent 不再移动
+                new_positions.append(self.agent_positions[i])
+                continue
+            
+            # 获取当前位置
+            x, y = self.agent_positions[i]
+            
+            # 获取动作对应的位置变化
+            dx, dy = config.ACTION_TO_DELTA[actions[i]]
+            new_x, new_y = x + dx, y + dy
+            
+            # 检查新位置是否合法（边界 + 障碍物）
+            if self._is_valid_position(new_x, new_y):
+                new_positions.append((new_x, new_y))
+            else:
+                # 非法位置，停在原地
+                new_positions.append((x, y))
+        
+        return new_positions
+    
+    
+    def _is_valid_position(self, x, y):
+        """
+        检查新位置是否合法（在地图内 + 不是障碍物 + 不是其他 agent 占据的位置）
+        
+        参数：
+            x, y: int, 位置坐标
+        
+        返回：
+            bool: 是否合法
+        """
+        # 检查边界
+        if x < 0 or x >= self.map_size or y < 0 or y >= self.map_size:
+            return False
+        
+        # 检查是否是障碍物
+        if self.map[y, x] == 1:
+            return False
+        
+        #把到达目的地的智能体视为障碍物，不可穿过
+        for i in range(self.num_agents):
+            if self.agent_reached[i]:
+                if self.agent_positions[i] == (x, y):
+                    return False
+
+        return True
+    
+    
+
+    def _get_guidance_action(self, agent_id, current_pos):
+        """
+        查表获取最佳动作 (O(1) 复杂度)
+        """
+        curr_x, curr_y = current_pos
+        goal_pos = self.agent_goals[agent_id]
+        
+        if current_pos == goal_pos:
+            return 0
+            
+        d_map = self.heuristic_maps[agent_id]
+        
+        # 找四周距离值最小的格子
+        best_action = 0
+        min_dist = np.inf
+        
+        for action, (dx, dy) in config.ACTION_TO_DELTA.items():
+            if action == 0: continue
+            
+            next_x, next_y = curr_x + dx, curr_y + dy
+            
+            if 0 <= next_x < self.map_size and 0 <= next_y < self.map_size:
+                # 只需要查 d_map，不需要算
+                dist = d_map[next_y, next_x]
+                if dist < min_dist:
+                    min_dist = dist
+                    best_action = action
+                    
+        return best_action
+
+    
+    def _detect_collisions(self, agent_old_positions,new_positions):
+        """
+        检测碰撞：
+            1.顶点碰撞：多个agent 试图占据同一位置
+            2.交换碰撞：两个agent 互相交换位置
+        
+        参数：
+            new_positions: list of (x, y), 所有 agent 的新位置
+        
+        返回：
+            collision_flags: list of bool, 每个 agent 是否发生碰撞
+        """
+        collision_flags = [False] * self.num_agents
+        
+        # 1.顶点碰撞
+        # 检查是否有多个 agent 试图占据同一位置
+        position_count = {}
+        for i, pos in enumerate(new_positions):
+            # 即使 agent 已经 reached，如果它占据的位置有别人想来，也算冲突（已到达的 agent 不会移动，所以它的位置是固定的）
+            # 但这里我们只关心“还没到达”的 agent 是否发生了碰撞
+            if self.agent_reached[i]:
+                continue  # 已到达的 agent 不参与碰撞“动作”，它只是静态障碍物
+            
+            if pos not in position_count:
+                position_count[pos] = []
+            position_count[pos].append(i)
+        
+        # 还要检查有没有撞上“已到达的 agent” (虽然 _is_valid_position 检查过了，但双重保险)
+        # 这里其实主要是为了检测多个“未到达的 agent”撞在同一个格子上
+        for pos, agent_ids in position_count.items():
+            if len(agent_ids) > 1:
+                # 多个 agent 试图占据同一位置
+                for agent_id in agent_ids:
+                    collision_flags[agent_id] = True
+
+        # 2.交换碰撞
+        # 检查是否有两个 agent 互相交换位置
+        for i in range(self.num_agents):
+            if self.agent_reached[i]:
+                continue  # 已到达的 agent 不参与碰撞“动作”
+            
+            for j in range(i + 1, self.num_agents):
+                if self.agent_reached[j]:
+                    continue  # 已到达的 agent 不参与碰撞“动作”
+                
+                if new_positions[i] == agent_old_positions[j] and new_positions[j] == agent_old_positions[i]:
+                    # 交换位置，发生碰撞
+                    collision_flags[i] = True
+                    collision_flags[j] = True
+        
+        return collision_flags
+    
+    
+    def _compute_rewards(self, agent_old_positions, actions, collision_flags):
+        """
+        计算每个 agent 的奖励
+        
+        参数：
+            agent_old_positions: list of (x, y), 移动前的位置
+            actions: list of int, 执行的动作
+            collision_flags: list of bool, 是否发生碰撞
+        
+        返回：
+            rewards: list of float, 每个 agent 的奖励
+        """
+        rewards = []
+        
+        for i in range(self.num_agents):
+            reward = 0.0
+            
+            # 1. 到达目标奖励（只在刚到达的那一步给予）
+            if self.agent_reached[i] and agent_old_positions[i] != self.agent_goals[i]:
+                reward += config.REWARD_GOAL
+                rewards.append(reward)
+                continue  # 到达后不再累加其他奖励
+            
+            # 已经到达的 agent 不再获得任何奖励/惩罚
+            if self.agent_reached[i]:
+                rewards.append(0.0)
+                continue
+            
+            # 2. 距离改善奖励
+            old_dist = self._manhattan_distance(agent_old_positions[i], self.agent_goals[i])
+            new_dist = self._manhattan_distance(self.agent_positions[i], self.agent_goals[i])
+            dist_delta = old_dist - new_dist  # 正值表示靠近目标
+            reward += config.REWARD_DISTANCE_SCALE * dist_delta
+            
+            # 3. 碰撞惩罚
+            if collision_flags[i]:
+                reward += config.REWARD_COLLISION       
+            
+            # 4. 原地不动惩罚
+            if self.agent_positions[i] == agent_old_positions[i]:
+                # 基础惩罚 -0.05
+                base_penalty = config.REWARD_STAY  
+                
+                # 增长系数：每多停一步，额外扣 0.05
+                # 第一步扣 -0.05，第二步扣 -0.10，第三步扣 -0.15 ...
+                growth_penalty = 0.05 * self.stagnation_counters[i]
+                
+                total_stay_penalty = base_penalty - growth_penalty
+                
+                # 设置下限：防止惩罚无限放大导致梯度爆炸（例如最大不超过碰撞惩罚 -2.0）
+                total_stay_penalty = max(total_stay_penalty, -10.0)
+                
+                reward += total_stay_penalty
+
+            
+            # 5. 时间惩罚（每步都扣）
+            reward += config.REWARD_STEP
+
+            # 6. 引导奖励
+            if not self.agent_reached[i]:
+                best_action = self._get_guidance_action(i, agent_old_positions[i])
+                if actions[i] == best_action:
+                    reward += config.REWARD_GUIDANCE
+            
+            rewards.append(reward)
+
+        return rewards
+            
+
+
+    def _compute_heuristic_maps(self):
+        """
+        预计算所有 agent 的全图距离表 (Dijkstra/BFS)
+        结果存储在 self.heuristic_maps 中，shape=[num_agents, map_size, map_size]
+        """
+        self.heuristic_maps = []
+        
+        for i in range(self.num_agents):
+            goal_pos = self.agent_goals[i]
+            
+            # 初始化距离矩阵 (inf)
+            d_map = np.full((self.map_size, self.map_size), np.inf)
+            
+            # 从目标点开始反向 BFS
+            queue = deque([goal_pos])
+            d_map[goal_pos[1], goal_pos[0]] = 0
+            
+            while queue:
+                curr_x, curr_y = queue.popleft()
+                curr_dist = d_map[curr_y, curr_x]
+                
+                # 遍历邻居
+                for dx, dy in [(0,1), (0,-1), (1,0), (-1,0)]:
+                    prev_x, prev_y = curr_x - dx, curr_y - dy
+                    
+                    if 0 <= prev_x < self.map_size and 0 <= prev_y < self.map_size:
+                        # 如果是空地且未访问过
+                        if self.map[prev_y, prev_x] == 0 and d_map[prev_y, prev_x] == np.inf:
+                            d_map[prev_y, prev_x] = curr_dist + 1
+                            queue.append((prev_x, prev_y))
+                            
+            self.heuristic_maps.append(d_map)        
+        
+   
+    
+    
+    def _manhattan_distance(self, pos1, pos2):
+        """
+        计算曼哈顿距离
+        
+        参数：
+            pos1, pos2: (x, y), 两个位置
+        
+        返回：
+            int: 曼哈顿距离
+        """
+        return abs(pos1[0] - pos2[0]) + abs(pos1[1] - pos2[1])
+    
+    
+    def _check_done(self):
+        """
+        判断 episode 是否结束
+        
+        返回：
+            dones: list of bool, 每个 agent 是否结束
+        """
+        # 全局终止条件
+        all_reached = all(self.agent_reached)
+        timeout = self.current_step >= self.max_steps
+        
+        # 如果全局结束，所有 agent 都标记为 done
+        if all_reached or timeout:
+            return [True] * self.num_agents
+        else:
+            # 否则，只有到达目标的 agent 标记为 done
+            return self.agent_reached.copy()
+    
+    
+    def _get_observations(self):
+        """
+        获取所有 agent 的观测
+        
+        返回：
+            observations: list of numpy arrays, 每个 agent 的观测 [num_agents, obs_dim]
+        """
+        observations = []   #所有智能体的观测
+        
+        for i in range(self.num_agents):
+            obs = self._get_single_observation(i)   # 智能体i的观测
+            observations.append(obs)
+        
+        return observations
+    
+    
+    def _get_single_observation(self, agent_id):
+        """
+        获取单个 agent 的观测
+        
+        观测组成：
+        - 自身信息（4 维）：归一化的 x, y, 到目标的相对 x, 相对 y
+        - 局部地图（49 维）：7×7 视野展平
+        
+        参数：
+            agent_id: int, agent 编号
+        
+        返回：
+            obs: numpy array, shape=(obs_dim,)
+        """
+        x, y = self.agent_positions[agent_id]
+        goal_x, goal_y = self.agent_goals[agent_id]
+        
+        # 1. 自身信息（归一化到 [0, 1] 或 [-1, 1]）
+        self_info = np.array([
+            x / self.map_size,                    # 归一化 x
+            y / self.map_size,                    # 归一化 y
+            (goal_x - x) / self.map_size,         # 到目标的相对 x
+            (goal_y - y) / self.map_size          # 到目标的相对 y
+        ], dtype=np.float32)
+        
+        # 2. 局部地图（7×7 视野）
+        local_map = self._get_local_map(agent_id)
+        
+        # === 3. 查表获取引导 ===
+        guidance_action = self._get_guidance_action(agent_id, (x, y))
+        
+        # 转换成 One-Hot 编码 (例如 action=2 -> [0, 0, 1, 0, 0])
+        guidance_vector = np.zeros(config.NUM_ACTIONS, dtype=np.float32)
+        guidance_vector[guidance_action] = 1.0
+        
+        # 拼接观测：把引导向量加到屁股后面
+        obs = np.concatenate([self_info, local_map, guidance_vector])
+        
+        
+        return obs
+    
+    
+    def _get_local_map(self, agent_id):
+        """
+        获取 agent 周围的局部地图
+        
+        地图编码：
+        0 = 空地
+        1 = 障碍物
+        2 = 其他 agent
+        3 = 自己
+        4 = 自己的目标
+        
+        参数：
+            agent_id: int, agent 编号
+        
+        返回：
+            local_map: numpy array, shape=(view_size^2,)，展平后的局部地图
+        """
+        x, y = self.agent_positions[agent_id]
+        goal_x, goal_y = self.agent_goals[agent_id]
+        
+        view_size = 2 * self.view_range + 1  # 7
+        local_map = np.zeros((view_size, view_size), dtype=np.float32)
+        
+        # 遍历局部视野
+        for i in range(view_size):
+            for j in range(view_size):
+                # 计算在全局地图中的坐标
+                global_x = x + (i - self.view_range)
+                global_y = y + (j - self.view_range)
+                
+                # 超出边界，视为障碍物
+                if global_x < 0 or global_x >= self.map_size or \
+                   global_y < 0 or global_y >= self.map_size:
+                    local_map[j, i] = 1.0
+                    continue
+                
+                # 检查是否是障碍物
+                if self.map[global_y, global_x] == 1:
+                    local_map[j, i] = 1.0
+                    continue
+                
+                # 检查是否是自己的目标
+                if (global_x, global_y) == (goal_x, goal_y):
+                    local_map[j, i] = 4.0
+                    continue
+                
+                # 检查是否是其他 agent
+                for other_id in range(self.num_agents):
+                    other_x, other_y = self.agent_positions[other_id]
+                    if (global_x, global_y) == (other_x, other_y):
+                        if other_id == agent_id:
+                            local_map[j, i] = 3.0  # 自己
+                        else:
+                            local_map[j, i] = 2.0  # 其他 agent
+                        break
+        
+        # 展平并归一化到 [0, 1]
+        local_map = local_map.flatten() / 4.0  # 除以最大编码值 4
+        
+        return local_map
+    
+    
+    def get_state_for_render(self):
+        """
+        获取当前环境状态，供可视化使用
+        
+        返回：
+            state_dict: dict, 包含地图、agent 位置、目标位置等信息
+        """
+        return {
+            'map': self.map.copy(),
+            'agent_positions': self.agent_positions.copy(),
+            'agent_goals': self.agent_goals.copy(),
+            'agent_reached': self.agent_reached.copy(),
+            'step': self.current_step
+        }
