@@ -13,6 +13,7 @@ from environment import MARLPathfindingEnv
 from agent import IPPOAgent
 from visualize import MapVisualizer, VideoRecorder
 from config import config
+import plot_curve
 
 
 def evaluate_and_render(
@@ -220,6 +221,7 @@ def evaluate_multiple_models(device='cuda'):
                 print("无效的选择")
         except ValueError:
             print("无效的输入")
+
 
 
 # ==================== 主函数 ====================

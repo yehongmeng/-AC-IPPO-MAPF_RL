@@ -32,7 +32,7 @@ class MARLPathfindingEnv:
         
         # 步数计数
         self.current_step = 0
-        self.max_steps = config.MAX_EPISODE_STEPS
+        self.max_steps = config.MAX_EPISODE_STEPS   # 一个episode的最大步数
         
         # 初始化地图（在 reset 中会重新生成）
         self.reset()
@@ -142,7 +142,7 @@ class MARLPathfindingEnv:
             blocked = set()
             for i in range(self.num_agents):
                 if self.agent_reached[i] or collision_flags[i]:
-                    blocked.add(agent_old_positions[i])  # 这些人本轮不动，位置被占
+                    blocked.add(agent_old_positions[i])  # 位置被占
 
             for i in range(self.num_agents):
                 if self.agent_reached[i] or collision_flags[i]:
@@ -303,24 +303,53 @@ class MARLPathfindingEnv:
         
         # 1.顶点碰撞
         # 检查是否有多个 agent 试图占据同一位置
-        position_count = {}
+        position_map = {}
         for i, pos in enumerate(new_positions):
             # 即使 agent 已经 reached，如果它占据的位置有别人想来，也算冲突（已到达的 agent 不会移动，所以它的位置是固定的）
             # 但这里我们只关心“还没到达”的 agent 是否发生了碰撞
             if self.agent_reached[i]:
                 continue  # 已到达的 agent 不参与碰撞“动作”，它只是静态障碍物
             
-            if pos not in position_count:
-                position_count[pos] = []
-            position_count[pos].append(i)
+            if pos not in position_map:
+                position_map[pos] = []
+            position_map[pos].append(i)
         
         # 还要检查有没有撞上“已到达的 agent” (虽然 _is_valid_position 检查过了，但双重保险)
         # 这里其实主要是为了检测多个“未到达的 agent”撞在同一个格子上
-        for pos, agent_ids in position_count.items():
+        for pos, agent_ids in position_map.items():
             if len(agent_ids) > 1:
-                # 多个 agent 试图占据同一位置
+                # 多个 agent 试图占据同一位置 -> 发生拥堵
+                # 策略：优先级判断，保留距离目标更近（Heuristic > Manhattan）的智能体移动，其他排队（视为碰撞）
+                
+                # 收集所有竞争者的评分 (heuristic_dist, manhattan_dist, agent_id)
+                scores = []
                 for agent_id in agent_ids:
-                    collision_flags[agent_id] = True
+                    curr_x, curr_y = agent_old_positions[agent_id]
+                    goal_pos = self.agent_goals[agent_id]
+                    
+                    # 1. 优先比较实际寻路距离 (BFS Heuristic Map)
+                    # 注意：map坐标是 [y, x]
+                    if agent_id < len(self.heuristic_maps):
+                        h_dist = self.heuristic_maps[agent_id][curr_y, curr_x]
+                    else:
+                        h_dist = float('inf') # 异常情况
+                        
+                    # 2. 也是比较曼哈顿距离
+                    m_dist = self._manhattan_distance((curr_x, curr_y), goal_pos)
+                    
+                    scores.append((h_dist, m_dist, agent_id))
+                
+                # 排序：距离越小优先级越高
+                scores.sort(key=lambda x: (x[0], x[1]))
+                
+                # 第一名 (Winner) 此时不标记碰撞，允许移动
+                winner_id = scores[0][2]
+                
+                # 其他所有竞争者标记为碰撞（被迫停在原地）
+                for _, _, agent_id in scores:
+                    if agent_id != winner_id:
+                        collision_flags[agent_id] = True
+
 
         # 2.交换碰撞
         # 检查是否有两个 agent 互相交换位置
@@ -410,38 +439,59 @@ class MARLPathfindingEnv:
             
 
 
-    def _compute_heuristic_maps(self):
-        """
-        预计算所有 agent 的全图距离表 (Dijkstra/BFS)
-        结果存储在 self.heuristic_maps 中，shape=[num_agents, map_size, map_size]
-        """
-        self.heuristic_maps = []
+    def _compute_heuristic_maps(self):  # 方法定义，self表示实例本身
+        """预计算所有 agent 的全图距离表"""
+        self.heuristic_maps = []  #创建一个空列表，稍后存每个agent的距离表
         
+        # 遍历每一个 agent，因为大家的终点不同，所以要分别计算
         for i in range(self.num_agents):
-            goal_pos = self.agent_goals[i]
+            goal_pos = self.agent_goals[i]  # 取出第 i 个人的终点坐标 (x, y)
             
-            # 初始化距离矩阵 (inf)
-            d_map = np.full((self.map_size, self.map_size), np.inf)
+            # 1. 创建空表 (代价矩阵)
+            # np.full: 创建一个填满指定数值的数组
+            # (size, size): 形状是地图长宽
+            # np.inf: 初始值设为“无穷大”，表示还没探索到，或者不可达
+            d_map = np.full((self.map_size, self.map_size), np.inf)    
             
-            # 从目标点开始反向 BFS
-            queue = deque([goal_pos])
-            d_map[goal_pos[1], goal_pos[0]] = 0
+            # 2. 初始化队列 (BFS的核心数据结构)
+            # deque: 双端队列，性能比 list 好。
+            # 里面放的是待探索的格子坐标
+            queue = deque([goal_pos])   
             
+            # 3. 设置起爆点
+            # 把终点那个格子的值设为 0。
+            # 注意: numpy 索引通常是 [行, 列]，即 [y, x]，所以这里是 goal_pos[1], goal_pos[0]
+            d_map[goal_pos[1], goal_pos[0]] = 0 
+            
+            # 4. 开始循环扩散 (只要队列不为空就一直做)
             while queue:
+                # popleft(): 取出队头元素（就像排队办事，先来的先处理）
                 curr_x, curr_y = queue.popleft()
+                
+                # 获取当前格子的距离值（比如是 0）
                 curr_dist = d_map[curr_y, curr_x]
                 
-                # 遍历邻居
+                # 5. 遍历上下左右四个邻居
+                # for循环一次解包出 dx, dy
                 for dx, dy in [(0,1), (0,-1), (1,0), (-1,0)]:
                     prev_x, prev_y = curr_x - dx, curr_y - dy
                     
+                    # 检查边界：必须在地图范围内
                     if 0 <= prev_x < self.map_size and 0 <= prev_y < self.map_size:
-                        # 如果是空地且未访问过
+                        
+                        # 检查两个条件：
+                        # 1. self.map[...] == 0: 必须是空地，不能穿墙
+                        # 2. d_map[...] == np.inf: 必须是“未探索”的。因为 BFS 保证第一次遇到就是最短路，如果已经有值了就不更新。
                         if self.map[prev_y, prev_x] == 0 and d_map[prev_y, prev_x] == np.inf:
+                            
+                            # 更新邻居距离 = 当前距离 + 1
                             d_map[prev_y, prev_x] = curr_dist + 1
+                            
+                            # 把这个新发现的邻居加入队列，下一轮用它去感染别人
                             queue.append((prev_x, prev_y))
                             
-            self.heuristic_maps.append(d_map)        
+            # 算完这一张图，存起来
+            self.heuristic_maps.append(d_map)       
         
    
     
