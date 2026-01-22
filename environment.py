@@ -31,6 +31,9 @@ class MARLPathfindingEnv:
         self.position_history = None  # 每个智能体的最近轨迹，用于检测循环振荡
         self.agent_goals = None      # 所有 agent 目标位置：list of (x, y)
         self.agent_reached = None    # 每个 agent 是否到达目标：list of bool
+        self.map_type = config.MAP_TYPE  # 地图类型：STATIC_RANDOM / DYNAMIC_RANDOM
+        self.dynamic_obstacles = []      # 动态障碍物坐标列表（仅动态地图使用）
+        self.static_obstacles = set()    # 静态障碍物集合
         
         # 步数计数
         self.current_step = 0
@@ -85,15 +88,94 @@ class MARLPathfindingEnv:
         随机生成障碍物
         策略：在地图上随机选择位置放置障碍物
         """
-        obstacle_count = 0
-        while obstacle_count < self.num_obstacles:
+        self.dynamic_obstacles = []
+        self.static_obstacles = set()
+
+        chosen = set()
+        while len(chosen) < self.num_obstacles:
             x = np.random.randint(0, self.map_size)
             y = np.random.randint(0, self.map_size)
-            
-            # 如果该位置是空地，则放置障碍物
-            if self.map[y, x] == 0:
-                self.map[y, x] = 1  # 1 表示障碍物
-                obstacle_count += 1
+            if (x, y) in chosen:
+                continue
+            chosen.add((x, y))
+
+        # 按比例拆分动态/静态障碍物（仅动态地图生效）
+        dynamic_count = 0
+        if self.map_type == "DYNAMIC_RANDOM":
+            dynamic_count = int(self.num_obstacles * config.DYNAMIC_OBS_RATIO)
+            dynamic_count = min(max(dynamic_count, 0), self.num_obstacles)
+        static_count = self.num_obstacles - dynamic_count
+
+        chosen_list = list(chosen)
+        np.random.shuffle(chosen_list)
+        static_cells = chosen_list[:static_count]
+        dynamic_cells = chosen_list[static_count:static_count + dynamic_count]
+
+        for x, y in static_cells:
+            self.map[y, x] = 1
+            self.static_obstacles.add((x, y))
+
+        for x, y in dynamic_cells:
+            self.map[y, x] = 1
+            self.dynamic_obstacles.append((x, y))
+
+
+    def _update_dynamic_obstacles(self):
+        """动态障碍随机游走：不与智能体/起终点/静态障碍重叠。"""
+        if self.map_type != "DYNAMIC_RANDOM":
+            return
+        if config.DYNAMIC_OBS_UPDATE_INTERVAL <= 0:
+            return
+        if self.current_step % config.DYNAMIC_OBS_UPDATE_INTERVAL != 0:
+            return
+        if not self.dynamic_obstacles:
+            return
+
+        move_radius = max(0, int(config.DYNAMIC_OBS_MOVE_RADIUS))
+        max_retry = max(1, int(config.DYNAMIC_OBS_MAX_RETRY))
+
+        # 基础阻塞：静态障碍 + 所有智能体 + 所有目标
+        base_blocked = set(self.static_obstacles)
+        base_blocked.update(self.agent_positions)
+        base_blocked.update(self.agent_goals)
+
+        old_dyn = list(self.dynamic_obstacles)
+        # 清空旧的动态障碍占位（静态障碍仍保留）
+        for x, y in old_dyn:
+            self.map[y, x] = 0
+
+        new_dyn = []
+        occupied_new = set()
+
+        for (ox, oy) in old_dyn:
+            candidate = (ox, oy)  # 默认保持原位
+            for _ in range(max_retry):
+                dx = np.random.randint(-move_radius, move_radius + 1)
+                dy = np.random.randint(-move_radius, move_radius + 1)
+                nx, ny = ox + dx, oy + dy
+
+                # 边界检查
+                if nx < 0 or nx >= self.map_size or ny < 0 or ny >= self.map_size:
+                    continue
+
+                # 不能落在静态障碍、已占新位、智能体或目标上
+                if (nx, ny) in base_blocked:
+                    continue
+                if (nx, ny) in occupied_new:
+                    continue
+
+                candidate = (nx, ny)
+                break
+
+            new_dyn.append(candidate)
+            occupied_new.add(candidate)
+
+        # 写回地图
+        for x, y in new_dyn:
+            self.map[y, x] = 1
+
+        # 更新动态障碍记录
+        self.dynamic_obstacles = new_dyn
     
     
     def _generate_start_and_goals(self):
@@ -138,6 +220,9 @@ class MARLPathfindingEnv:
             info: dict, 额外信息（如碰撞次数）
         """
         self.current_step += 1
+
+        # 动态障碍更新（若启用动态地图），在动作生效前更新地图
+        self._update_dynamic_obstacles()
         
         # 记录旧位置（用于计算距离奖励）
         agent_old_positions = [pos for pos in self.agent_positions]

@@ -7,7 +7,16 @@ class Config:
     #=========================环境配置===========================
 
     MAP_SIZE = 30  # 地图大小
-    NUM_OBSTACLES = 180  # 障碍物数量
+    NUM_OBSTACLES = 180  # 障碍物数量       180
+    # 地图类型：STATIC_RANDOM（静态随机障碍）/ DYNAMIC_RANDOM（动态随机障碍）
+    MAP_TYPE = "STATIC_RANDOM"
+
+    # 动态障碍参数（仅当 MAP_TYPE == "DYNAMIC_RANDOM" 生效）
+    DYNAMIC_OBS_RATIO = 0.6            # 障碍物中作为动态障碍的比例（0~1）      0.3
+    DYNAMIC_OBS_UPDATE_INTERVAL = 3    # 每隔多少 step 更新一次动态障碍         5
+    DYNAMIC_OBS_MOVE_RADIUS = 2        # 单次移动的最大曼哈顿半径（随机游走）    1
+    DYNAMIC_OBS_MAX_RETRY = 10         # 为每个障碍尝试寻找新位置的最大重试次数  10
+
     NUM_AGENTS = 10  # 智能体数量
 
     #=========================观测配置===========================
@@ -69,7 +78,7 @@ class Config:
 
     # 经验收集参数
     ROLLOUT_STEPS = 2048        # 每次收集多少步经验（单步经验）（所有agent总和）；rollout——交互过程
-    MAX_EPISODE_STEPS = 200     # 每个episode的最大步数
+    MAX_EPISODE_STEPS = 200     # 每个episode的最大步数  200
 
     # 训练流程参数
     NUM_EPISODES = 5000      # 总训练回合数
