@@ -26,7 +26,9 @@ class MARLPathfindingEnv:
         # 环境状态
         self.map = None              # 地图：numpy 数组 (MAP_SIZE, MAP_SIZE)
         self.agent_positions = None  # 所有 agent 当前位置：list of (x, y)
-        self.agent_old_positions = None  # 所有 agent 上一步位置：list of (x, y)
+        self.prev_step_positions = None  # 上一轮 step 开始时的位置快照
+        self.osc_blocks = None  # 记录振荡产生的临时禁行：blocked_pos + remaining_steps
+        self.position_history = None  # 每个智能体的最近轨迹，用于检测循环振荡
         self.agent_goals = None      # 所有 agent 目标位置：list of (x, y)
         self.agent_reached = None    # 每个 agent 是否到达目标：list of bool
         
@@ -53,6 +55,7 @@ class MARLPathfindingEnv:
         # 3. 随机生成每个 agent 的起点和终点
         self._generate_start_and_goals()
 
+        #在初始化地图时，根据全局信息：地图+障碍物+起点+终点，预计算每个智能体的距离场（BFS）
         # === 新增：预计算距离场 ===
         self._compute_heuristic_maps()
         
@@ -62,6 +65,11 @@ class MARLPathfindingEnv:
 
         # ===新增：初始化滞留计数器 ===
         self.stagnation_counters = [0] * self.num_agents
+        self.osc_blocks = [None] * self.num_agents  # {'blocked': (x, y), 'remaining': int}
+        # 轨迹历史，长度由配置控制，用于检测 1~OSC_MAX_CYCLE 步振荡
+        self.position_history = [deque(maxlen=config.OSC_HISTORY_LEN) for _ in range(self.num_agents)]
+        for i in range(self.num_agents):
+            self.position_history[i].append(self.agent_positions[i])
         
         # 5. 生成初始观测
         observations = self._get_observations()
@@ -109,8 +117,8 @@ class MARLPathfindingEnv:
             goal_y, goal_x = free_cells[i * 2 + 1]
             self.agent_goals.append((goal_x, goal_y))
             
-        # 初始化 agent_old_positions 为当前位置
-        self.agent_old_positions = [pos for pos in self.agent_positions]
+        # 初始化上一轮位置快照为当前起点
+        self.prev_step_positions = [pos for pos in self.agent_positions]
     
     
     def step(self, actions):
@@ -169,13 +177,27 @@ class MARLPathfindingEnv:
         for i in range(self.num_agents):
             # 如果没有到达终点，且本轮位置没有变化
             if not self.agent_reached[i]:
-                # 修正：使用局部变量 agent_old_positions，而不是 self.agent_old_positions
+                # 修正：使用局部变量 agent_old_positions，而不是 self.prev_step_positions
                 if self.agent_positions[i] == agent_old_positions[i]:
                     self.stagnation_counters[i] += 1
                 else:
                     self.stagnation_counters[i] = 0  # 一旦移动，惩罚重置
             else:
                 self.stagnation_counters[i] = 0  # 到达目标后，不计数，惩罚重置
+
+        # === 更新轨迹历史：用于下一步检测 1-4 步振荡 ===
+        for i in range(self.num_agents):
+            if self.position_history and self.position_history[i] is not None:
+                self.position_history[i].append(self.agent_positions[i])
+
+        # === 振荡禁行剩余步数递减 ===
+        if self.osc_blocks:
+            for i in range(self.num_agents):
+                blk = self.osc_blocks[i]
+                if blk and blk['remaining'] > 0:
+                    blk['remaining'] -= 1
+                    if blk['remaining'] <= 0:
+                        self.osc_blocks[i] = None
         
         # 5. 计算奖励
         rewards = self._compute_rewards(agent_old_positions, actions, collision_flags)
@@ -193,6 +215,9 @@ class MARLPathfindingEnv:
             'step': self.current_step
         }
         
+        # 记录上一时刻位置，供下一个 step 检测回头振荡
+        self.prev_step_positions = agent_old_positions
+
         return observations, rewards, dones, info
     
     
@@ -222,6 +247,28 @@ class MARLPathfindingEnv:
             new_x, new_y = x + dx, y + dy
             
             # 检查新位置是否合法（边界 + 障碍物）
+            # 振荡禁行：在剩余禁行步数内禁止走向 blocked_pos
+            if self.osc_blocks and self.osc_blocks[i]:
+                blk = self.osc_blocks[i]
+                if blk['remaining'] > 0 and (new_x, new_y) == blk['blocked']:
+                    new_positions.append((x, y))
+                    continue
+
+            # 振荡检测（长度 1-4 的回环）：模拟加入候选点，若末尾形成回文序列则拒绝
+            if self.position_history and self.position_history[i] is not None:
+                temp_hist = list(self.position_history[i]) + [(new_x, new_y)]
+                reject = False
+                for k in range(1, config.OSC_MAX_CYCLE + 1):  # 1..OSC_MAX_CYCLE 步振荡
+                    need_len = 2 * k + 1
+                    if len(temp_hist) >= need_len:
+                        window = temp_hist[-need_len:]
+                        if window == window[::-1]:  # 回文表示往返振荡
+                            reject = True
+                            break
+                if reject:
+                    new_positions.append((x, y))
+                    continue
+
             if self._is_valid_position(new_x, new_y):
                 new_positions.append((new_x, new_y))
             else:
@@ -271,7 +318,8 @@ class MARLPathfindingEnv:
         
         if current_pos == goal_pos:
             return 0
-            
+        
+        # 获取该智能体的BFS距离表
         d_map = self.heuristic_maps[agent_id]
         
         # 获取所有已到达智能体的位置集合 (只有已到达的才是死障碍)
@@ -284,11 +332,12 @@ class MARLPathfindingEnv:
         all_positions = set(self.agent_positions)
 
         # 获取上一步的位置 (用于防止回头)
-        prev_pos = self.agent_old_positions[agent_id] if hasattr(self, 'agent_old_positions') and self.agent_old_positions else None
+        prev_pos = self.prev_step_positions[agent_id] if hasattr(self, 'prev_step_positions') and self.prev_step_positions else None
 
         best_action = 0
         min_score = float('inf')    # 初始化为无穷大
         
+        # 遍历所有可能动作，选择评分最低的动作
         for action, (dx, dy) in config.ACTION_TO_DELTA.items():
             if action == 0: continue
             
@@ -314,17 +363,18 @@ class MARLPathfindingEnv:
             
             # A. 拥堵惩罚：如果某格子被人占了（哪怕是还没到达的人），加一点惩罚分
             if (next_x, next_y) in all_positions:   # 如果下一步的位置被其他智能体占据
-                penalty += 3.0  # 相当于即使绕路2步，也比排队强
+                penalty += 1000.0  # 相当于即使绕路2步，也比排队强
                 
             # B. 回头惩罚：不要轻易回到上一步的位置 (防止 AB 振荡)
             if prev_pos and (next_x, next_y) == prev_pos:
-                penalty += 10.0  # 即使回头路近，也宁愿不回头
+                penalty += 1000.0  # 即使回头路近，也宁愿不回头
                 
             score = dist + penalty
             
+            # 5. 选择评分最低的动作
             if score < min_score:
-                min_score = score
-                best_action = action
+                min_score = score   # 更新最低评分
+                best_action = action # 更新最佳动作
                     
         return best_action
 
@@ -468,18 +518,33 @@ class MARLPathfindingEnv:
                 
                 # 增长系数：每多停一步，额外扣 0.05
                 # 第一步扣 -0.05，第二步扣 -0.10，第三步扣 -0.15 ...
-                growth_penalty = 0.05 * self.stagnation_counters[i]
+                growth_penalty = 2 * self.stagnation_counters[i]
                 
                 total_stay_penalty = base_penalty - growth_penalty
                 
                 # 设置下限：防止惩罚无限放大导致梯度爆炸（例如最大不超过碰撞惩罚 -2.0）
-                total_stay_penalty = max(total_stay_penalty, -10.0)
+                total_stay_penalty = max(total_stay_penalty, -5.0)
                 
                 reward += total_stay_penalty
             
-            # # 振荡徘徊惩罚
-            # if self.stagnation_counters[i] >= 2:    # 连续两步没动
-            #     reward -= 10.0  # 每步额外扣1分，直到移动为止
+            # === 新增：振荡惩罚 (A->B->A) ===
+            # self.agent_positions[i]: 当前新位置 (A) - S(t+1)
+            # agent_old_positions[i]: 本次移动前的起步位置 (B) - S(t)
+            # self.prev_step_positions[i]: 再上一步的位置 (A) - S(t-1)
+            
+            # 只有当确实移动了(防止与原地不动惩罚重复)
+            if self.agent_positions[i] != agent_old_positions[i]:
+                 # 确保历史记录存在
+                if self.prev_step_positions is not None:
+                    # 如果回到了上上步的位置，说明发生振荡
+                    if self.agent_positions[i] == self.prev_step_positions[i]:
+                        reward += config.REWARD_OSCILLATION  # 由配置指定振荡惩罚
+                        # 记录振荡禁行：禁止返回上一步 blocked，持续 OSC_BLOCK_STEPS
+                        self.osc_blocks[i] = {
+                            'blocked': agent_old_positions[i],
+                            'remaining': config.OSC_BLOCK_STEPS
+                        }
+
 
             
             # 5. 时间惩罚（每步都扣）
@@ -497,6 +562,7 @@ class MARLPathfindingEnv:
             
 
 
+    # BFS 预计算距离表
     def _compute_heuristic_maps(self):  # 方法定义，self表示实例本身
         """预计算所有 agent 的全图距离表"""
         self.heuristic_maps = []  #创建一个空列表，稍后存每个agent的距离表
