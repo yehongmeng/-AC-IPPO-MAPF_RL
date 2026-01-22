@@ -7,7 +7,7 @@ class Config:
     #=========================环境配置===========================
 
     MAP_SIZE = 30  # 地图大小
-    NUM_OBSTACLES = 280  # 障碍物数量
+    NUM_OBSTACLES = 180  # 障碍物数量
     NUM_AGENTS = 10  # 智能体数量
 
     #=========================观测配置===========================
@@ -38,8 +38,22 @@ class Config:
     REWARD_OSCILLATION = -5.0       # 振荡惩罚（检测到往返循环时）
 
     OSC_MAX_CYCLE = 4               # 振荡检测的最大循环步数（禁止最大以OSC_MAX_CYCLE为一个循环进行振荡）
-    OSC_HISTORY_LEN = 2 * OSC_MAX_CYCLE + 1  # 轨迹历史长度上限，用于振荡检测
+    OSC_HISTORY_LEN = 2 * OSC_MAX_CYCLE + 1  # 轨迹历史长度上限，用于振荡检测   A->B->C->D->E->D->C->B->A
     OSC_BLOCK_STEPS = 4             # 振荡后禁行持续的步数
+
+    #=========================模块开关（消融实验）===========================
+    # 引导相关  Guidance
+    GUIDANCE_ENABLE = True             # 总开关：是否启用 BFS 引导模块
+    GUIDANCE_USE_DISTMAP = True        # 是否预计算 BFS 距离场（_compute_heuristic_maps）
+    GUIDANCE_USE_ACTION = True         # 是否计算 guidance action（_get_guidance_action）
+    GUIDANCE_USE_OBS = True            # 是否把 guidance one-hot 写入观测（禁用时写入全零，保持维度一致）
+    GUIDANCE_USE_REWARD = True         # 是否给 guidance 奖励
+
+    # 规则/避让相关 Rules
+    RULE_COLLISION = True              # 是否启用碰撞检测（顶点、交换、级联）
+    RULE_STAGNATION = True             # 是否启用滞留惩罚计数器
+    RULE_OSCILLATION = True            # 是否启用振荡检测与禁行（position history + osc_blocks）
+    RULE_REACHED_AS_OBSTACLE = True    # 已到达的智能体是否视为硬障碍
 
     #=========================训练超参数===========================
     # PPO算法相关参数
