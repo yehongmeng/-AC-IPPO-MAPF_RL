@@ -2,7 +2,7 @@
 辅助函数：PPO 算法所需的工具函数
 功能：
 1. GAE（Generalized Advantage Estimation）计算
-2. 经验缓冲区（Rollout Buffer）
+2. 经验缓冲区（单步与序列）
 3. 数据归一化
 """
 
@@ -63,6 +63,35 @@ def compute_gae(rewards, values, dones, next_value, gamma=0.99, lam=0.95):
         # 回报：R_t = A_t + V(s_t)
         returns[t] = advantages[t] + values[t]
     
+    return advantages, returns
+
+
+def compute_gae_seq(rewards, values, dones, next_value, mask, gamma=0.99, lam=0.95):
+    """按序列计算 GAE，支持截断和 padding mask。
+
+    参数：
+        rewards: np.ndarray (T,)
+        values: np.ndarray (T,)
+        dones: np.ndarray (T,) 终止标志
+        next_value: float 序列末状态的 bootstrap 价值
+        mask: np.ndarray (T,) 1 表示有效，0 表示 padding
+    返回：
+        advantages, returns: np.ndarray (T,)
+    """
+    T = len(rewards)
+    advantages = np.zeros(T, dtype=np.float32)
+    returns = np.zeros(T, dtype=np.float32)
+    gae = 0.0
+    for t in reversed(range(T)):
+        if mask[t] == 0:
+            # padding 段不参与
+            continue
+        next_v = next_value if t == T - 1 else values[t + 1]
+        non_terminal = 1.0 - dones[t]
+        delta = rewards[t] + gamma * next_v * non_terminal - values[t]
+        gae = delta + gamma * lam * non_terminal * gae
+        advantages[t] = gae
+        returns[t] = advantages[t] + values[t]
     return advantages, returns
 
 
@@ -219,6 +248,101 @@ class RolloutBuffer:
         self.returns = None
 
 
+class RecurrentRolloutBuffer:
+    """基于序列的经验缓冲区，适配 RNN/TBPTT。"""
+
+    def __init__(self, traj_len, num_agents, obs_dim, device="cpu"):
+        self.traj_len = traj_len
+        self.num_agents = num_agents
+        self.obs_dim = obs_dim
+        self.device = device
+
+        self.sequences = []  # 原始序列
+        self.advantages = []
+        self.returns = []
+
+    def add_sequence(self, *, obs, actions, rewards, values, log_probs, dones, mask, next_values, hidden_init, seq_len):
+        """添加一段长度为 seq_len(<=traj_len) 的序列，已按 traj_len padding。
+
+        维度：
+            obs: (traj_len, N, obs_dim)
+            actions/log_probs/values/rewards/dones/mask: (traj_len, N)
+            next_values: (N,)
+            hidden_init: (N, H)
+        """
+        self.sequences.append({
+            "obs": obs.astype(np.float32),
+            "actions": actions.astype(np.int64),
+            "rewards": rewards.astype(np.float32),
+            "values": values.astype(np.float32),
+            "log_probs": log_probs.astype(np.float32),
+            "dones": dones.astype(np.float32),
+            "mask": mask.astype(np.float32),
+            "next_values": next_values.astype(np.float32),
+            "hidden_init": hidden_init.astype(np.float32),
+            "seq_len": seq_len,
+        })
+
+    def compute_advantages_and_returns(self):
+        self.advantages.clear()
+        self.returns.clear()
+        for seq in self.sequences:
+            adv_chunk = np.zeros((self.traj_len, self.num_agents), dtype=np.float32)
+            ret_chunk = np.zeros((self.traj_len, self.num_agents), dtype=np.float32)
+            for agent_id in range(self.num_agents):
+                rewards = seq["rewards"][:, agent_id]
+                values = seq["values"][:, agent_id]
+                dones = seq["dones"][:, agent_id]
+                mask = seq["mask"][:, agent_id]
+                next_v = seq["next_values"][agent_id]
+                adv, ret = compute_gae_seq(
+                    rewards=rewards,
+                    values=values,
+                    dones=dones,
+                    next_value=next_v,
+                    mask=mask,
+                    gamma=config.GAMMA,
+                    lam=config.LAMBDA,
+                )
+                adv_chunk[:, agent_id] = adv
+                ret_chunk[:, agent_id] = ret
+            self.advantages.append(adv_chunk)
+            self.returns.append(ret_chunk)
+
+    def get_all_data(self):
+        """展平为 (batch=seq×agent, T, ...) 结构。"""
+        obs_list, act_list, logp_list = [], [], []
+        val_list, mask_list, adv_list, ret_list = [], [], [], []
+        hid_list = []
+        for seq, adv, ret in zip(self.sequences, self.advantages, self.returns):
+            for agent_id in range(self.num_agents):
+                obs_list.append(seq["obs"][:, agent_id, :])
+                act_list.append(seq["actions"][:, agent_id])
+                logp_list.append(seq["log_probs"][:, agent_id])
+                val_list.append(seq["values"][:, agent_id])
+                mask_list.append(seq["mask"][:, agent_id])
+                adv_list.append(adv[:, agent_id])
+                ret_list.append(ret[:, agent_id])
+                hid_list.append(seq["hidden_init"][agent_id])
+
+        data = {
+            "observations": torch.FloatTensor(np.stack(obs_list)).to(self.device),
+            "actions": torch.LongTensor(np.stack(act_list)).to(self.device),
+            "log_probs": torch.FloatTensor(np.stack(logp_list)).to(self.device),
+            "values": torch.FloatTensor(np.stack(val_list)).to(self.device),
+            "masks": torch.FloatTensor(np.stack(mask_list)).to(self.device),
+            "advantages": torch.FloatTensor(np.stack(adv_list)).to(self.device),
+            "returns": torch.FloatTensor(np.stack(ret_list)).to(self.device),
+            "hidden_init": torch.FloatTensor(np.stack(hid_list)).to(self.device),
+        }
+        return data
+
+    def clear(self):
+        self.sequences.clear()
+        self.advantages.clear()
+        self.returns.clear()
+
+
 def normalize_advantages(advantages):
     """
     归一化优势函数（提高训练稳定性）
@@ -265,6 +389,19 @@ def create_mini_batches(data, batch_size):
         }
         mini_batches.append(mini_batch)
     
+    return mini_batches
+
+
+def create_mini_batches_seq(data, batch_size):
+    """按序列（batch 维）打乱采样，时间维保持完整。"""
+    batch = data["observations"].shape[0]
+    indices = torch.randperm(batch)
+    mini_batches = []
+    for start in range(0, batch, batch_size):
+        end = min(start + batch_size, batch)
+        idx = indices[start:end]
+        mb = {k: v[idx] for k, v in data.items()}
+        mini_batches.append(mb)
     return mini_batches
 
 

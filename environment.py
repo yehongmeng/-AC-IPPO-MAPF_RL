@@ -801,21 +801,14 @@ class MARLPathfindingEnv:
         # 2. 局部地图（7×7 视野）
         local_map = self._get_local_map(agent_id)
         
-        # === 3. 查表获取引导 ===
+        # === 3. 可选引导 one-hot ===
         if config.GUIDANCE_ENABLE and config.GUIDANCE_USE_OBS:
             guidance_action = self._get_guidance_action(agent_id, (x, y))
-        else:
-            guidance_action = 0
-        
-        # 转换成 One-Hot 编码 (例如 action=2 -> [0, 0, 1, 0, 0])
-        guidance_vector = np.zeros(config.NUM_ACTIONS, dtype=np.float32)
-        if config.GUIDANCE_USE_OBS and config.GUIDANCE_ENABLE:
+            guidance_vector = np.zeros(config.NUM_ACTIONS, dtype=np.float32)
             guidance_vector[guidance_action] = 1.0
-        
-        # 拼接观测：把引导向量加到屁股后面
-        obs = np.concatenate([self_info, local_map, guidance_vector])
-        
-        
+            obs = np.concatenate([self_info, local_map, guidance_vector])
+        else:
+            obs = np.concatenate([self_info, local_map])
         return obs
     
     

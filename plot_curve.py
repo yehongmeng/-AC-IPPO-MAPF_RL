@@ -2,11 +2,11 @@ import matplotlib.pyplot as plt
 import re
 import os
 import numpy as np
+from config import config
 
 
-
-LOG_PATH = "/home/yhm/easy_rl_study/MAPF/logs/training_log.txt"
-SAVE_DIR = "/home/yhm/easy_rl_study/MAPF/logs/plots"
+LOG_PATH = os.path.join(config.LOG_SAVE_PATH, "training_log.txt")
+SAVE_DIR = os.path.join(config.LOG_SAVE_PATH, "plots")
 
 def parse_log(filepath):
     """解析日志文件，提取数据"""

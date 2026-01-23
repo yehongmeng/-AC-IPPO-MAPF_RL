@@ -38,10 +38,6 @@ class Trainer:
             device=device
         )
         
-        # 创建保存目录
-        os.makedirs(config.MODEL_SAVE_PATH, exist_ok=True)
-        os.makedirs(config.LOG_SAVE_PATH, exist_ok=True)
-        
         # 训练统计
         self.episode_count = 0
         self.total_steps = 0
@@ -77,74 +73,98 @@ class Trainer:
         返回：
             episode_stats: dict，episode 统计信息
         """
-        # 重置环境
         obs = self.env.reset()
-        
         episode_reward = 0.0
         episode_steps = 0
         total_collisions = 0
-        
+
+        hidden = np.zeros((config.NUM_AGENTS, config.HIDDEN_DIM), dtype=np.float32) if config.USE_GRU else None
+
+        # 序列缓存
+        traj_len = config.TRAJ_LEN
+        reset_chunk = lambda: (
+            np.zeros((traj_len, config.NUM_AGENTS, config.OBS_DIM), dtype=np.float32),
+            np.zeros((traj_len, config.NUM_AGENTS), dtype=np.int64),
+            np.zeros((traj_len, config.NUM_AGENTS), dtype=np.float32),
+            np.zeros((traj_len, config.NUM_AGENTS), dtype=np.float32),
+            np.zeros((traj_len, config.NUM_AGENTS), dtype=np.float32),
+            np.zeros((traj_len, config.NUM_AGENTS), dtype=np.float32),
+            np.zeros((traj_len, config.NUM_AGENTS), dtype=np.float32),
+        )
+        chunk_obs, chunk_actions, chunk_rewards, chunk_values, chunk_log_probs, chunk_dones, chunk_mask = reset_chunk()
+        chunk_ptr = 0
+        hidden_chunk_start = hidden.copy() if hidden is not None else None
+
         done = False
-        
         while not done:
-            # 选择动作
-            actions, log_probs, values = self.agent.select_action(obs, deterministic=False)
-            
-            # 执行动作
+            actions, log_probs, values, next_hidden = self.agent.select_action(
+                obs, hidden, deterministic=False
+            )
             next_obs, rewards, dones, info = self.env.step(actions)
-            
-            # 存储经验（每个 agent 分别存储）
-            for i in range(config.NUM_AGENTS):
-                self.agent.store_transition(
-                    obs=obs[i],
-                    action=actions[i],
-                    reward=rewards[i],
-                    value=values[i],
-                    log_prob=log_probs[i],
-                    done=dones[i]
-                )
-            
-            # 更新状态
+
+            chunk_obs[chunk_ptr] = np.array(obs)
+            chunk_actions[chunk_ptr] = actions
+            chunk_rewards[chunk_ptr] = rewards
+            chunk_values[chunk_ptr] = values
+            chunk_log_probs[chunk_ptr] = log_probs if log_probs is not None else 0.0
+            chunk_dones[chunk_ptr] = dones
+            chunk_mask[chunk_ptr] = 1.0
+
+            if config.USE_GRU and next_hidden is not None:
+                for i, d in enumerate(dones):
+                    if d:
+                        next_hidden[i] = 0.0
+            hidden = next_hidden if next_hidden is not None else hidden
+
             obs = next_obs
-            episode_reward += np.mean(rewards)  # 平均奖励
+            episode_reward += np.mean(rewards)
             episode_steps += 1
             total_collisions += info['collision_count']
             self.total_steps += 1
-            
-            # 检查是否所有 agent 都结束
-            done = all(dones)
-            
-            # 检查是否达到最大步数
-            if episode_steps >= config.MAX_EPISODE_STEPS:
-                done = True
-            
-            # 如果缓冲区满了，执行更新
-            if self.agent.buffer.ptr >= config.ROLLOUT_STEPS or done:
-                # 计算 next_values
+
+            done = all(dones) or episode_steps >= config.MAX_EPISODE_STEPS
+            chunk_ptr += 1
+
+            def flush_chunk():
+                nonlocal chunk_obs, chunk_actions, chunk_rewards, chunk_values, chunk_log_probs, chunk_dones, chunk_mask, chunk_ptr, hidden_chunk_start
+                seq_len = chunk_ptr
+                # padding 已经是零
                 if done:
-                    next_values = np.zeros(config.NUM_AGENTS)
+                    next_values = np.zeros(config.NUM_AGENTS, dtype=np.float32)
                 else:
-                    # 使用 next_obs 计算价值
-                    _, _, next_values = self.agent.select_action(next_obs)
-                
-                update_stats = self.agent.update(next_values)
-                
-                # 只在第一次更新时记录（避免日志过多）
-                if episode_steps == 1 or done:
-                    pass  # 稍后统一记录
+                    next_values = self.agent.evaluate_value(obs, hidden)
+                self.agent.store_sequence(
+                    obs=chunk_obs,
+                    actions=chunk_actions,
+                    rewards=chunk_rewards,
+                    values=chunk_values,
+                    log_probs=chunk_log_probs,
+                    dones=chunk_dones,
+                    mask=chunk_mask,
+                    next_values=next_values,
+                    hidden_init=hidden_chunk_start if hidden_chunk_start is not None else np.zeros((config.NUM_AGENTS, config.HIDDEN_DIM), dtype=np.float32),
+                    seq_len=seq_len,
+                )
+                # reset
+                chunk_obs, chunk_actions, chunk_rewards, chunk_values, chunk_log_probs, chunk_dones, chunk_mask = reset_chunk()
+                chunk_ptr = 0
+                hidden_chunk_start = hidden.copy() if hidden is not None else None
+
+            if chunk_ptr >= traj_len or done:
+                flush_chunk()
         
         # Episode 结束统计
         success_rate = info['agents_reached'] / config.NUM_AGENTS
-        
+
         episode_stats = {
             'episode': self.episode_count,
             'steps': episode_steps,
             'reward': episode_reward,
             'success_rate': success_rate,
             'collisions': total_collisions,
-            'agents_reached': info['agents_reached']
+            'agents_reached': info['agents_reached'],
         }
-        
+
         return episode_stats
     
     
@@ -200,10 +220,13 @@ class Trainer:
                 )
                 self._write_log(log_message)
             
+            # 一次 episode 后执行一次更新（序列已收集）
+            update_stats = self.agent.update()
+
             # 定期评估
             if (episode + 1) % config.EVAL_INTERVAL == 0:
                 eval_stats = self.evaluate(num_episodes=10)
-                
+
                 eval_message = (
                     f">>> 评估 (Episode {episode + 1}) | "
                     f"成功率: {eval_stats['success_rate']:.2f} | "
@@ -211,8 +234,7 @@ class Trainer:
                     f"平均奖励: {eval_stats['avg_reward']:.2f}"
                 )
                 self._write_log(eval_message)
-                
-                # 保存最佳模型
+
                 if eval_stats['success_rate'] > self.best_success_rate:
                     self.best_success_rate = eval_stats['success_rate']
                     best_model_path = os.path.join(config.MODEL_SAVE_PATH, 'best_model.pth')
@@ -258,11 +280,17 @@ class Trainer:
             obs = self.env.reset()
             episode_steps = 0
             done = False
+            hidden = np.zeros((config.NUM_AGENTS, config.HIDDEN_DIM), dtype=np.float32) if config.USE_GRU else None
             
             while not done:
                 # 使用确定性策略（贪婪选择）
-                actions, _, _ = self.agent.select_action(obs, deterministic=True)
+                actions, _, _, next_hidden = self.agent.select_action(obs, hidden, deterministic=True)
                 obs, rewards, dones, info = self.env.step(actions)
+                if config.USE_GRU and next_hidden is not None:
+                    for i, d in enumerate(dones):
+                        if d:
+                            next_hidden[i] = 0.0
+                hidden = next_hidden if next_hidden is not None else hidden
                 
                 total_reward += np.mean(rewards)
                 episode_steps += 1

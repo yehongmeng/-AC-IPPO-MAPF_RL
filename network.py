@@ -13,178 +13,88 @@ from config import config
 
 
 class ActorCritic(nn.Module):
-    """
-    Actor-Critic 网络（参数共享版本）
-    
-    结构：
-    - 共享的特征提取层
-    - Actor head：输出动作概率
-    - Critic head：输出状态价值
-    """
-    
-    def __init__(self, obs_dim, action_dim, hidden_dim):    # dim——dimension，维度
-        """
-        初始化网络
-        
-        参数：
-            obs_dim: int, 观测维度（53）
-            action_dim: int, 动作维度（5）
-            hidden_dim: int, 隐藏层维度（128）
-        """
+    """Actor-Critic 网络，支持可选 GRU 记忆。"""
 
-        # 调用父类构造函数，初始化父类中管理参数和计算图的底层结构，super指代父类。
-        # ActorCritic：告诉 Python “从谁的父类开始找”；self：告诉 Python “要把找到的方法应用在谁身上”。
+    def __init__(self, obs_dim, action_dim, hidden_dim):
         super(ActorCritic, self).__init__()
-        
+
         self.obs_dim = obs_dim
         self.action_dim = action_dim
         self.hidden_dim = hidden_dim
-        
-        # ========== 共享特征提取层 ==========
-        # 两层全连接网络，提取观测的特征表示
+
         self.feature_extractor = nn.Sequential(
-            nn.Linear(obs_dim, hidden_dim),  # 输入层：53 → 128
-            nn.ReLU(),                        # 激活函数
-            nn.Linear(hidden_dim, hidden_dim), # 隐藏层：128 → 128
-            nn.ReLU()
+            nn.Linear(obs_dim, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.ReLU(),
         )
-        
-        # ========== Actor 网络（策略网络） ==========
-        # 输出：每个动作的 logits（未归一化的概率）
-        self.actor = nn.Linear(hidden_dim, action_dim)  # 128 → 5
-        
-        # ========== Critic 网络（价值网络） ==========
-        # 输出：单个标量，表示状态价值 V(s)
-        self.critic = nn.Linear(hidden_dim, 1)  # 128 → 1
-        
-        # 初始化网络参数（使用正交初始化，PPO 论文推荐）
+
+        if config.USE_GRU:
+            self.rnn = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
+        else:
+            self.rnn = None
+
+        self.actor = nn.Linear(hidden_dim, action_dim)
+        self.critic = nn.Linear(hidden_dim, 1)
+
         self._initialize_weights()
-    
-    
+
     def _initialize_weights(self):
-        """
-        初始化网络参数
-        
-        为什么用正交初始化？
-        - 帮助梯度在深层网络中更好地传播
-        - PPO 原论文使用的初始化方法
-        - 实践中比随机初始化效果更稳定
-        """
         for module in self.modules():
             if isinstance(module, nn.Linear):
-                # 正交初始化权重
                 nn.init.orthogonal_(module.weight, gain=1.0)
-                # 偏置初始化为 0
                 if module.bias is not None:
                     nn.init.constant_(module.bias, 0.0)
-        
-        # Actor 输出层使用较小的初始化（0.01），让初始策略接近均匀分布
         nn.init.orthogonal_(self.actor.weight, gain=0.01)
         nn.init.constant_(self.actor.bias, 0.0)
-    
-    
-    def forward(self, obs):
-        """
-        前向传播
-        
-        参数：
-            obs: torch.Tensor, shape=(batch_size, obs_dim)
-                 观测输入
-        
-        返回：
-            action_logits: torch.Tensor, shape=(batch_size, action_dim)
-                          每个动作的 logits（未归一化）
-            value: torch.Tensor, shape=(batch_size, 1)
-                   状态价值 V(s)
-        """
-        # 1. 提取特征
-        features = self.feature_extractor(obs)  # (batch_size, hidden_dim)
-        
-        # 2. Actor 输出：动作 logits
-        action_logits = self.actor(features)    # (batch_size, action_dim)
-        
-        # 3. Critic 输出：状态价值
-        value = self.critic(features)            # (batch_size, 1)
-        
-        return action_logits, value
-    
-    
-    def get_action(self, obs, deterministic=False):
-        """
-        根据观测选择动作（用于推理）
-        
-        参数：
-            obs: torch.Tensor, shape=(batch_size, obs_dim)
-                 观测输入
-            deterministic: bool, 是否使用确定性策略
-                          True: 选择概率最大的动作（推理时用）
-                          False: 从概率分布中采样（训练时用）
-        
-        返回：
-            action: torch.Tensor, shape=(batch_size,)
-                   选择的动作
-            action_log_prob: torch.Tensor, shape=(batch_size,)
-                            动作的对数概率（训练时需要）
-            value: torch.Tensor, shape=(batch_size, 1)
-                   状态价值
-        """
-        # 前向传播
-        action_logits, value = self.forward(obs)  # logits: (batch_size, 5)
-        
-        # 将 logits 转换为概率分布
-        action_probs = F.softmax(action_logits, dim=-1)  # (batch_size, 5)
-        
-        if deterministic:
-            # 确定性策略：选择概率最大的动作（当模型训练好后，评估模型时使用）evaluate.py 中用到
-            action = torch.argmax(action_probs, dim=-1)  # (batch_size,)
-            action_log_prob = None  # 推理时不需要计算对数概率
+
+    def _ensure_seq(self, obs):
+        # obs: (B, obs_dim) -> (B, 1, obs_dim)
+        if obs.dim() == 2:
+            return obs.unsqueeze(1), True
+        return obs, False
+
+    def forward(self, obs, hidden_in=None):
+        # obs: (B, T, obs_dim)
+        obs, squeezed = self._ensure_seq(obs)
+        B, T, _ = obs.shape
+        feat = self.feature_extractor(obs.view(B * T, -1)).view(B, T, -1)
+        if self.rnn is not None:
+            rnn_out, hidden_out = self.rnn(feat, hidden_in)
         else:
-            # 随机策略：从分布中采样（训练时用）train.py 中用到
+            rnn_out, hidden_out = feat, None
+        logits = self.actor(rnn_out)
+        values = self.critic(rnn_out)
+        if squeezed:
+            logits = logits[:, 0, :]
+            values = values[:, 0, :]
+            if hidden_out is not None:
+                hidden_out = hidden_out.detach()
+        else:
+            if hidden_out is not None:
+                hidden_out = hidden_out.detach()
+        return logits, values, hidden_out
+
+    def get_action(self, obs, hidden_in=None, deterministic=False):
+        logits, values, hidden_out = self.forward(obs, hidden_in)
+        action_probs = F.softmax(logits, dim=-1)
+        if deterministic:
+            action = torch.argmax(action_probs, dim=-1)
+            action_log_prob = None
+        else:
             dist = torch.distributions.Categorical(action_probs)
-            action = dist.sample()  # (batch_size,)
-            action_log_prob = dist.log_prob(action)  # (batch_size,)
-        
-        return action, action_log_prob, value
-    
-    
-    def evaluate_actions(self, obs, actions):
-        """
-        评估给定观测和动作的价值（用于训练时计算损失）
-        
-        这个函数在 PPO 更新时使用：
-        - 需要重新计算旧动作的对数概率（用于 importance sampling）
-        - 需要计算状态价值（用于计算优势函数）
-        - 需要计算策略熵（用于鼓励探索）
-        
-        参数：
-            obs: torch.Tensor, shape=(batch_size, obs_dim)
-                 观测
-            actions: torch.Tensor, shape=(batch_size,)
-                    已执行的动作
-        
-        返回：
-            action_log_probs: torch.Tensor, shape=(batch_size,)
-                             动作的对数概率
-            values: torch.Tensor, shape=(batch_size, 1)
-                   状态价值
-            entropy: torch.Tensor, shape=(batch_size,)
-                    策略的熵（衡量随机性）
-        """
-        # 前向传播
-        action_logits, values = self.forward(obs)
-        
-        # 转换为概率分布
-        action_probs = F.softmax(action_logits, dim=-1)
-        dist = torch.distributions.Categorical(action_probs)
-        
-        # 计算给定动作的对数概率
-        action_log_probs = dist.log_prob(actions)
-        
-        # 计算策略熵（熵越大，策略越随机，探索性越强）
-        # 熵的定义：H = -Σ p(a) * log(p(a))
+            action = dist.sample()
+            action_log_prob = dist.log_prob(action)
+        return action, action_log_prob, values, hidden_out
+
+    def evaluate_actions(self, obs, actions, masks, hidden_in=None):
+        logits, values, hidden_out = self.forward(obs, hidden_in)
+        probs = F.softmax(logits, dim=-1)
+        dist = torch.distributions.Categorical(probs)
+        log_probs = dist.log_prob(actions)
         entropy = dist.entropy()
-        
-        return action_log_probs, values, entropy
+        values = values.squeeze(-1)
+        return log_probs, values, entropy, hidden_out
 
 
 # ==================== 辅助函数 ====================

@@ -78,6 +78,7 @@ def evaluate_and_render(
         episode_steps = 0
         episode_collisions = 0
         done = False
+        hidden = np.zeros((config.NUM_AGENTS, config.HIDDEN_DIM), dtype=np.float32) if config.USE_GRU else None
         
         # 录制初始帧
         state = env.get_state_for_render()
@@ -86,10 +87,16 @@ def evaluate_and_render(
         # 运行 episode
         while not done:
             # 选择动作（确定性策略，无探索）
-            actions, _, _ = agent.select_action(obs, deterministic=True)
+            actions, _, _, next_hidden = agent.select_action(obs, hidden, deterministic=True)
             
             # 执行动作
             obs, rewards, dones, info = env.step(actions)
+
+            if config.USE_GRU and next_hidden is not None:
+                for idx, done_flag in enumerate(dones):
+                    if done_flag:
+                        next_hidden[idx] = 0.0
+            hidden = next_hidden if next_hidden is not None else hidden
             
             # 录制当前帧
             state = env.get_state_for_render()
