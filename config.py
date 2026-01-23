@@ -2,9 +2,28 @@
 配置文件：存放所有超参数和环境配置
 作用：统一管理参数，方便调试和实验
 """
+
+#===================使用示例（终端输入）========================
+
+#=============================训练选择=========================
+# 用BFS导航模式训练                                  
+# export MAPF_NAV_MODE=BFS        python /home/yhm/easy_rl_study/MAPF/train.py      
+# 用相对导航模式训练
+# export MAPF_NAV_MODE=RELATIVE   python /home/yhm/easy_rl_study/MAPF/train.py
+
+#=============================评估选择=========================
+# 用BFS导航模式评估模型，并生成视频           
+# export MAPF_NAV_MODE=BFS        python /home/yhm/easy_rl_study/MAPF/evaluate.py                        
+# 用相对导航模式评估模型，并生成视频
+# export MAPF_NAV_MODE=RELATIVE   python /home/yhm/easy_rl_study/MAPF/evaluate.py
+
+#=============================画图选择=========================
+# 用BFS导航模式画训练曲线           
+# export MAPF_NAV_MODE=BFS        python /home/yhm/easy_rl_study/MAPF/plot_curve.py                        
+# 用相对导航模式画训练曲线
+# export MAPF_NAV_MODE=RELATIVE   python /home/yhm/easy_rl_study/MAPF/plot_curve.py
+
 import os
-
-
 class Config:
     """全局配置类"""
     def __init__(self):
