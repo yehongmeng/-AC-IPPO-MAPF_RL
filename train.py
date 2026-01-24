@@ -231,7 +231,8 @@ class Trainer:
                     f">>> 评估 (Episode {episode + 1}) | "
                     f"成功率: {eval_stats['success_rate']:.2f} | "
                     f"平均步数: {eval_stats['avg_steps']:.1f} | "
-                    f"平均奖励: {eval_stats['avg_reward']:.2f}"
+                    f"平均奖励: {eval_stats['avg_reward']:.2f} | "
+                    f"平均碰撞: {eval_stats['avg_collisions']:.1f}"
                 )
                 self._write_log(eval_message)
 
@@ -275,12 +276,14 @@ class Trainer:
         total_reward = 0.0
         total_steps = 0
         total_success = 0
+        total_collisions = 0
         
         for _ in range(num_episodes):
             obs = self.env.reset()
             episode_steps = 0
             done = False
             hidden = np.zeros((config.NUM_AGENTS, config.HIDDEN_DIM), dtype=np.float32) if config.USE_GRU else None
+            episode_collisions = 0
             
             while not done:
                 # 使用确定性策略（贪婪选择）
@@ -293,6 +296,7 @@ class Trainer:
                 hidden = next_hidden if next_hidden is not None else hidden
                 
                 total_reward += np.mean(rewards)
+                episode_collisions += info['collision_count']
                 episode_steps += 1
                 done = all(dones)
                 
@@ -301,11 +305,13 @@ class Trainer:
             
             total_steps += episode_steps
             total_success += info['agents_reached']
+            total_collisions += episode_collisions
         
         eval_stats = {
             'avg_reward': total_reward / num_episodes,
             'avg_steps': total_steps / num_episodes,
-            'success_rate': total_success / (num_episodes * config.NUM_AGENTS)
+            'success_rate': total_success / (num_episodes * config.NUM_AGENTS),
+            'avg_collisions': total_collisions / num_episodes,
         }
         
         return eval_stats
@@ -357,4 +363,54 @@ for each episode:
     ↓
 训练结束 → 保存最终模型
 
+"""
+
+
+"""
+training_log 里的每条 “Episode X/Y …” 记录的是单个 episode 的统计（不是 10 条合并，也不是 10 个 episode 的汇总）。流程在 train.py：
+每个 episode：环境 reset，10 个 agent 同时起跑，步长上限 200；若全部到达或超时则 episode 结束。
+
+Steps = 该 episode 实际走了多少环境步（上限 200），不是人均步数、也不是 10 人步数总和。
+如果最后一个agent在steps=50时到达目的地，这个episode的steps数就是50；如果在steps=200时还没到达或刚刚到达，这个episode的steps就是200
+
+Success = 成功率 = 该 episode 到达目标的 agent 数 / 10。
+Reward = 将每步的 “10 个 agent 的平均奖励” 做时间累加得到的总和；即 ∑_t mean(reward_i,t)。因此它是“时间和、空间均值”的混合指标。
+Collisions = 将每步的 collision_count（当步发生碰撞的 agent 数目）做时间累加，得到本 episode 的总碰撞数（不是平均）。
+日志每 10 个 episode 打印一次，但每行代表最近一次 episode 的指标，而不是 10 集的均值/和。
+训练策略：deterministic=False，从 Categorical 采样，带探索性。
+示例行 “Episode 4910/5000 | Steps: 169 | Reward: 17.73 | Success: 1.00 (10/10) | Collisions: 18 | …”：
+
+表示第 4910 个 episode 的统计。
+Steps=169：这一集环境共推进了 169 步。
+Reward=17.73：这一集所有步的“均值奖励”累加和。
+Success=1.00 (10/10)：10 人全到。
+Collisions=18：这一集所有步里被计数的碰撞总次数之和。
+策略是带采样的训练策略。
+评估日志 “>>> 评估 (Episode 5000) | 成功率: 0.78 | 平均步数: 200.0 | 平均奖励: 13.81”：
+评估时策略是确定性的（deterministic=True，选概率最大的动作），定义见 evaluate.py 和训练器内的 evaluate()。
+触发时刻：“Episode 5000” 表示训练到第 5000 集后，用当时的策略去跑若干评估 episode（训练脚本里默认 10 集；evaluate.py 里可配置）。
+“平均步数: 200.0” = 评估批次内，各 episode 的环境步数取平均（不是人均；是每集总步数的均值）。值为 200 说明多半集数跑满上限。
+“平均奖励: 13.81” = 评估批次内，各 episode 的“episode 奖励”取平均；每个 episode 的奖励定义同训练：时间累加的 per-step 平均奖励。
+plot_curve.py 中数据来源/口径（解析自 training_log 和评估 log）：
+data["episode"]：每条训练日志对应的 episode 序号。
+data["reward"]：该 episode 的总奖励（时间累加的 per-step 平均奖励），直接取日志里的 “Reward”。
+data["success"]：该 episode 的成功率（到达数/10）。
+data["collisions"]：该 episode 的碰撞总次数（时间累加的 collision_count）。
+data["steps"]：该 episode 的总环境步数（≤200）。
+data["avg_reward_100"] / data["avg_success_100"]：占位字段，当前解析代码未填（正则也未取）。
+data["evaluate_episode"]：评估触发时刻的训练 episode 序号（如 5000）。
+data["evaluate_steps"]：评估批次内，episode 步数的均值（环境步数）。
+data["evaluate_success"]：评估批次内，成功率均值。
+data["evaluate_reward"]：评估批次内，episode 奖励均值。
+作图时的含义（见 plot_curve.py）：
+
+奖励曲线：data["reward"]（每集的总奖励，如上定义），做平滑后按 episode 序号绘制。
+成功率曲线：data["success"]（每集成功率），横轴为对应 episode 序号。
+碰撞曲线：data["collisions"]（每集碰撞总次数）。
+步数曲线：data["steps"]（每集环境步数）。
+评估步数曲线：data["evaluate_steps"]（评估批次内的 episode 步数均值）。
+评估奖励曲线：data["evaluate_reward"]（评估批次内的 episode 奖励均值）。
+如需更精细口径（例如区分“人均” vs “集均”），训练日志写入的地方在 train.py，评估日志写入在 train.py 的 evaluate() 与 evaluate.py。
+
+GPT-5.1-Codex-Max • 1x
 """

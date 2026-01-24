@@ -83,7 +83,7 @@ def parse_log(filepath):
                     continue
     return data
 
-def smooth(scalars, weight=0.9):
+def smooth(scalars, weight=0.6):
     """平滑曲线 (类 Tensorboard 平滑)"""
     last = scalars[0]
     smoothed = []
@@ -147,7 +147,7 @@ def plot_training_curves(data):
     plt.savefig(f"{SAVE_DIR}/safety_efficiency.png")
     plt.close()
     
-    print(f"绘图完成！图像已保存至 {SAVE_DIR}")
+    print(f"训练数据绘图完成！图像已保存至 {SAVE_DIR}")
 
 
 def plot_evaluation_curves(data):
@@ -161,8 +161,8 @@ def plot_evaluation_curves(data):
     
     # 成功率曲线
     plt.figure(figsize=(10, 5))
-    plt.plot(evaluate_episodes, smooth(data["evaluate_success"]), 'b-', alpha=0.3, label='Real Success Rate')
-    plt.plot(evaluate_episodes, smooth(data["evaluate_success"], 0.99), 'b-', linewidth=2, label='Average Success Rate')
+    # plt.plot(evaluate_episodes, smooth(data["evaluate_success"]), 'b-', alpha=0.3, label='Real Success Rate')
+    plt.plot(evaluate_episodes, smooth(data["evaluate_success"]), 'b-', linewidth=2, label='Smoothed Success Rate')
     plt.xlabel('Evaluation Episode')
     plt.ylabel('Evaluation Success Rate')
     plt.title('Evaluation Success Rate Over Time')
@@ -174,8 +174,8 @@ def plot_evaluation_curves(data):
 
     # 步数曲线
     plt.figure(figsize=(10, 5))
-    # plt.plot(evaluate_episodes, smooth(data["evaluate_steps"]), 'g-', alpha=0.3, label='Real Eval Steps')
-    plt.plot(evaluate_episodes, smooth(data["evaluate_steps"], 0.99), 'g-', linewidth=2, label='Average Eval Steps')    
+    plt.plot(evaluate_episodes, smooth(data["evaluate_steps"]), 'g-', alpha=0.3, label='Real Eval Steps')
+    plt.plot(evaluate_episodes, smooth(data["evaluate_steps"], 0.95), 'g-', linewidth=2, label='Smoothed Eval Steps')    
     plt.xlabel('Evaluation Episode')
     plt.ylabel('Average Steps')
     plt.title('Evaluation Average Steps Over Time')
@@ -186,8 +186,8 @@ def plot_evaluation_curves(data):
     
     # 奖励曲线
     plt.figure(figsize=(10, 5))
-    plt.plot(evaluate_episodes, smooth(data["evaluate_reward"]), 'm-', alpha=0.3, label='Real Eval Reward')
-    plt.plot(evaluate_episodes, smooth(data["evaluate_reward"], 0.99), 'm-', linewidth=2, label='Average Eval Reward')
+    # plt.plot(evaluate_episodes, smooth(data["evaluate_reward"]), 'm-', alpha=0.3, label='Real Eval Reward')
+    plt.plot(evaluate_episodes, smooth(data["evaluate_reward"]), 'm-', linewidth=2, label='Smoothed Eval Reward')
     plt.xlabel('Evaluation Episode')
     plt.ylabel('Average Reward')
     plt.title('Evaluation Average Reward Over Time')
@@ -196,7 +196,7 @@ def plot_evaluation_curves(data):
     plt.savefig(f"{SAVE_DIR}/evaluation_average_reward.png")
     plt.close()
     
-    print(f"评估绘图完成！图像已保存至 {SAVE_DIR}")
+    print(f"评估数据绘图完成！图像已保存至 {SAVE_DIR}")
 
 if __name__ == "__main__":
     data = parse_log(LOG_PATH)

@@ -6,22 +6,36 @@
 #===================使用示例（终端输入）========================
 
 #=============================训练选择=========================
-# 用BFS导航模式训练                                  
-# export MAPF_NAV_MODE=BFS        python /home/yhm/easy_rl_study/MAPF/train.py      
-# 用相对导航模式训练
-# export MAPF_NAV_MODE=RELATIVE   python /home/yhm/easy_rl_study/MAPF/train.py
+# BFS（无相对导航） + 硬规则（无GRU）的操作方式：
+# 配置设置： 
+#           self.GUIDANCE_ENABLE = self.NAV_MODE == "BFS"      # 选择BFS导航模式
+#           self.RULE_STAGNATION = True                        # 强规则——停滞惩罚
+#           self.RULE_OSCILLATION = True                       # 强规则——振荡惩罚
+#           self.USE_GRU = False                               # 是否使用记忆网络 GRU 处理时间相关性
+#                                        
+# 终端输入：
+#           export MAPF_NAV_MODE=BFS;python /home/yhm/easy_rl_study/MAPF/train.py 
+# 
+# 相对导航（无BFS） + GRU（无硬规则）的操作方式：   
+# 配置设置：
+#           self.GUIDANCE_ENABLE = self.NAV_MODE == "RELATIVE" # 选择RELATIVE导航模式
+#           self.RULE_STAGNATION = False                       # 强规则——停滞惩罚
+#           self.RULE_OSCILLATION = False                      # 强规则——振荡惩罚
+#           self.USE_GRU = True                                # 是否使用记忆网络 GRU 处理时间相关性
+# 终端输入：    
+#          export MAPF_NAV_MODE=RELATIVE;python /home/yhm/easy_rl_study/MAPF/train.py
 
 #=============================评估选择=========================
 # 用BFS导航模式评估模型，并生成视频           
-# export MAPF_NAV_MODE=BFS        python /home/yhm/easy_rl_study/MAPF/evaluate.py                        
+# export MAPF_NAV_MODE=BFS;python /home/yhm/easy_rl_study/MAPF/evaluate.py                        
 # 用相对导航模式评估模型，并生成视频
-# export MAPF_NAV_MODE=RELATIVE   python /home/yhm/easy_rl_study/MAPF/evaluate.py
+# export MAPF_NAV_MODE=RELATIVE;python /home/yhm/easy_rl_study/MAPF/evaluate.py
 
 #=============================画图选择=========================
 # 用BFS导航模式画训练曲线           
-# export MAPF_NAV_MODE=BFS        python /home/yhm/easy_rl_study/MAPF/plot_curve.py                        
+# export MAPF_NAV_MODE=BFS;python /home/yhm/easy_rl_study/MAPF/plot_curve.py                        
 # 用相对导航模式画训练曲线
-# export MAPF_NAV_MODE=RELATIVE   python /home/yhm/easy_rl_study/MAPF/plot_curve.py
+# export MAPF_NAV_MODE=RELATIVE;python /home/yhm/easy_rl_study/MAPF/plot_curve.py
 
 import os
 class Config:
@@ -59,13 +73,13 @@ class Config:
         }
 
         #=========================奖励配置===========================
-        self.REWARD_GOAL = 20.0
-        self.REWARD_DISTANCE_SCALE = 0.05
-        self.REWARD_GUIDANCE = 0.02
-        self.REWARD_COLLISION = -1.0
-        self.REWARD_STAY = -0.2
-        self.REWARD_STEP = -0.02
-        self.REWARD_OSCILLATION = -5.0
+        self.REWARD_GOAL = 20.0                 # 目标达成奖励
+        self.REWARD_DISTANCE_SCALE = 0.05       # 距离缩放奖励
+        self.REWARD_GUIDANCE = 0.02             # 导航信息奖励
+        self.REWARD_COLLISION = -1.0            # 碰撞惩罚
+        self.REWARD_STAY = -0.2                 # 停滞惩罚
+        self.REWARD_STEP = -0.02                # 每步惩罚
+        self.REWARD_OSCILLATION = -5.0             # 振荡惩罚  -5.0
 
         self.OSC_MAX_CYCLE = 4
         self.OSC_HISTORY_LEN = 2 * self.OSC_MAX_CYCLE + 1
@@ -79,12 +93,15 @@ class Config:
         self.GUIDANCE_USE_OBS = self.GUIDANCE_ENABLE
         self.GUIDANCE_USE_REWARD = self.GUIDANCE_ENABLE
 
-        self.RULE_COLLISION = True                          # 物理约束必须保留
-        #=====================强规则开关（强规则硬解局部最优）===========================
+        #=========================物理约束===========================
+        self.RULE_COLLISION = True                          # 智能体之间的碰撞检测
+        self.RULE_REACHED_AS_OBSTACLE = True               # 强规则——目标达成后视为障碍物
+
+        #=====================硬规则开关（强规则硬解局部最优）===========================
         # Rules：非 RL 本质的干预默认关闭，可按需开启
         self.RULE_STAGNATION = False                        # 强规则——停滞惩罚
         self.RULE_OSCILLATION = False                       # 强规则——振荡惩罚
-        self.RULE_REACHED_AS_OBSTACLE = False               # 强规则——目标达成后视为障碍物
+        
 
         #=========================训练超参数===========================
         self.GAMMA = 0.99
@@ -107,7 +124,7 @@ class Config:
 
         #=========================网络结构配置===========================
         self.HIDDEN_DIM = 128
-        self.USE_GRU = True
+        self.USE_GRU = True         # 是否使用记忆网络 GRU 处理时间相关性
 
         #=========================路径配置===========================
         base_dir = "/home/yhm/easy_rl_study/MAPF"

@@ -73,6 +73,7 @@ class MapVisualizer:
         agent_goals = state['agent_goals']
         agent_reached = state['agent_reached']
         current_step = state.get('step', 0)
+        collisions = state.get('collisions', 0)
         
         # 1. 渲染障碍物
         for y in range(self.map_size):
@@ -152,7 +153,7 @@ class MapVisualizer:
         # 4. 添加标题（显示当前步数和成功数）
         num_reached = sum(agent_reached)
         self.ax.set_title(
-            f'Step: {current_step} | Agents Reached: {num_reached}/{len(agent_positions)}',
+            f'Step: {current_step} | Agents Reached: {num_reached}/{len(agent_positions)} | Collisions: {collisions}',
             fontsize=14, fontweight='bold'
         )
         
