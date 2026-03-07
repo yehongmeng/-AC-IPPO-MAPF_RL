@@ -97,12 +97,12 @@ class Trainer:
 
         done = False
         while not done:
-            actions, log_probs, values, next_hidden = self.agent.select_action(
+            actions, log_probs, values, next_hidden, policy_obs = self.agent.select_action(
                 obs, hidden, deterministic=False
             )
             next_obs, rewards, dones, info = self.env.step(actions)
 
-            chunk_obs[chunk_ptr] = np.array(obs)
+            chunk_obs[chunk_ptr] = np.array(policy_obs)
             chunk_actions[chunk_ptr] = actions
             chunk_rewards[chunk_ptr] = rewards
             chunk_values[chunk_ptr] = values
@@ -287,7 +287,7 @@ class Trainer:
             
             while not done:
                 # 使用确定性策略（贪婪选择）
-                actions, _, _, next_hidden = self.agent.select_action(obs, hidden, deterministic=True)
+                actions, _, _, next_hidden, _ = self.agent.select_action(obs, hidden, deterministic=True)
                 obs, rewards, dones, info = self.env.step(actions)
                 if config.USE_GRU and next_hidden is not None:
                     for i, d in enumerate(dones):

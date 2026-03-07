@@ -4,7 +4,7 @@
 """
 
 #===================使用示例（终端输入）========================
-
+# 环境：mapf_env
 #=============================训练选择=========================
 # BFS（无相对导航） + 硬规则（无GRU）的操作方式：
 # 配置设置： 
@@ -46,8 +46,8 @@ class Config:
         self.NAV_MODE = os.environ.get("MAPF_NAV_MODE", "RELATIVE").upper()
 
         #=========================环境配置===========================
-        self.MAP_SIZE = 30
-        self.NUM_OBSTACLES = 180
+        self.MAP_SIZE = 30              #30
+        self.NUM_OBSTACLES = 180        #180
         self.MAP_TYPE = "DYNAMIC_RANDOM"  # STATIC_RANDOM / DYNAMIC_RANDOM
 
         # 动态障碍参数（仅当 MAP_TYPE == "DYNAMIC_RANDOM" 生效）
@@ -79,11 +79,9 @@ class Config:
         self.REWARD_COLLISION = -1.0            # 碰撞惩罚
         self.REWARD_STAY = -0.2                 # 停滞惩罚
         self.REWARD_STEP = -0.02                # 每步惩罚
-        self.REWARD_OSCILLATION = -5.0             # 振荡惩罚  -5.0
+        self.REWARD_OSCILLATION = -5.0          # 振荡惩罚  -5.0
 
-        self.OSC_MAX_CYCLE = 4
-        self.OSC_HISTORY_LEN = 2 * self.OSC_MAX_CYCLE + 1
-        self.OSC_BLOCK_STEPS = 4
+        
 
         #=========================模块开关（消融实验）===========================
         # Guidance(导航方式选择："BFS"(全局信息) / "RELATIVE"(仅相对目标向量)）：由 NAV_MODE 派生
@@ -101,7 +99,10 @@ class Config:
         # Rules：非 RL 本质的干预默认关闭，可按需开启
         self.RULE_STAGNATION = False                        # 强规则——停滞惩罚
         self.RULE_OSCILLATION = False                       # 强规则——振荡惩罚
-        
+
+        self.OSC_MAX_CYCLE = 4                              # 振荡检测最大周期  
+        self.OSC_HISTORY_LEN = 2 * self.OSC_MAX_CYCLE + 1   # 振荡检测历史长度
+        self.OSC_BLOCK_STEPS = 4                            # 振荡检测阻断步数
 
         #=========================训练超参数===========================
         self.GAMMA = 0.99
@@ -125,6 +126,18 @@ class Config:
         #=========================网络结构配置===========================
         self.HIDDEN_DIM = 128
         self.USE_GRU = True         # 是否使用记忆网络 GRU 处理时间相关性
+
+        #=========================通信机制配置===========================
+        self.USE_COMMUNICATION = True
+        self.COMMUNICATION_TYPE = "event"              # event
+        self.COMMUNICATION_TRIGGER = "conflict"       # conflict / congestion / similarity / hybrid
+        self.COMMUNICATION_RADIUS = 5
+        self.COMMUNICATION_MAX_NEIGHBORS = 4
+        self.COMMUNICATION_CONGESTION_THRESHOLD = 3
+        self.COMMUNICATION_SIMILARITY_THRESHOLD = 0.90
+        self.COMMUNICATION_USE_ATTENTION = True
+        self.COMMUNICATION_SEED = 42
+        self.MESSAGE_DIM = 16
 
         #=========================路径配置===========================
         base_dir = "/home/yhm/easy_rl_study/MAPF"
@@ -170,7 +183,9 @@ class Config:
 
     def _derive_obs_dim(self):
         guidance_dim = self.NUM_ACTIONS if self.GUIDANCE_USE_OBS else 0
-        self.OBS_DIM = 4 + self.OBS_SIZE + guidance_dim
+        self.BASE_OBS_DIM = 4 + self.OBS_SIZE + guidance_dim
+        comm_dim = self.MESSAGE_DIM if self.USE_COMMUNICATION else 0
+        self.OBS_DIM = self.BASE_OBS_DIM + comm_dim
 
     def _ensure_dirs(self):
         os.makedirs(self.MODEL_SAVE_PATH, exist_ok=True)

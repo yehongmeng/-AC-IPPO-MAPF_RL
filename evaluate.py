@@ -82,12 +82,13 @@ def evaluate_and_render(
         
         # 录制初始帧
         state = env.get_state_for_render()
+        state['collisions'] = episode_collisions
         recorder.add_frame(lambda s=state: visualizer.render_frame(s))
         
         # 运行 episode
         while not done:
             # 选择动作（确定性策略，无探索）
-            actions, _, _, next_hidden = agent.select_action(obs, hidden, deterministic=True)
+            actions, _, _, next_hidden, _ = agent.select_action(obs, hidden, deterministic=True)
             
             # 执行动作
             obs, rewards, dones, info = env.step(actions)
@@ -99,13 +100,15 @@ def evaluate_and_render(
             hidden = next_hidden if next_hidden is not None else hidden
             
             # 录制当前帧
-            state = env.get_state_for_render()
-            recorder.add_frame(lambda s=state: visualizer.render_frame(s))
-            
             # 统计
             episode_reward += np.mean(rewards)
             episode_steps += 1
             episode_collisions += info['collision_count']
+
+            # 录制当前帧
+            state = env.get_state_for_render()
+            state['collisions'] = episode_collisions
+            recorder.add_frame(lambda s=state: visualizer.render_frame(s))
             
             # 检查是否结束
             done = all(dones)

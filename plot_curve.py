@@ -25,6 +25,7 @@ def parse_log(filepath):
         "evaluate_steps":[],
         "evaluate_success":[],
         "evaluate_reward":[],
+        "evaluate_collisions":[],
     }
     
     # 正则表达式匹配日志行
@@ -72,10 +73,12 @@ def parse_log(filepath):
                     evaluate_step_part = parts[2].strip().split(':')[1].strip()  # "平均步数: 123.4" -> "123.4"
                     evaluate_success_part = parts[1].strip().split(':')[1].strip() # "成功率: 0.85" -> "0.85"
                     evaluate_reward_part = parts[3].strip().split(':')[1].strip()  # "平均奖励: 123.45" -> "123.45"
+                    evaluate_collision_part = float(parts[4].strip().split(':')[1].strip()) if len(parts) > 4 else float('nan')
                     data["evaluate_episode"].append(int(evaluate_episode_part.strip(')')))
                     data["evaluate_steps"].append(float(evaluate_step_part))
                     data["evaluate_success"].append(float(evaluate_success_part))
                     data["evaluate_reward"].append(float(evaluate_reward_part))
+                    data["evaluate_collisions"].append(evaluate_collision_part)
 
                     
                 except Exception as e:
@@ -195,6 +198,22 @@ def plot_evaluation_curves(data):
     plt.legend()
     plt.savefig(f"{SAVE_DIR}/evaluation_average_reward.png")
     plt.close()
+
+    # 碰撞曲线
+    collisions = np.array(data["evaluate_collisions"], dtype=float)
+    mask = np.isfinite(collisions)
+    if mask.any():
+        eval_eps_filtered = np.array(evaluate_episodes)[mask]
+        collisions_filtered = collisions[mask].tolist()
+        plt.figure(figsize=(10, 5))
+        plt.plot(eval_eps_filtered, smooth(collisions_filtered), 'r-', linewidth=2, label='Smoothed Eval Collisions')
+        plt.xlabel('Evaluation Episode')
+        plt.ylabel('Average Collisions')
+        plt.title('Evaluation Average Collisions Over Time')
+        plt.grid(True, alpha=0.3)
+        plt.legend()
+        plt.savefig(f"{SAVE_DIR}/evaluation_average_collisions.png")
+        plt.close()
     
     print(f"评估数据绘图完成！图像已保存至 {SAVE_DIR}")
 

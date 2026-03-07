@@ -11,6 +11,7 @@ import torch.nn as nn
 import torch.optim as optim
 import numpy as np
 from network import ActorCritic
+from communication import CommunicationManager
 from utils import (
     RecurrentRolloutBuffer,
     normalize_advantages,
@@ -26,6 +27,7 @@ class IPPOAgent:
         self.device = device
         self.obs_dim = obs_dim
         self.action_dim = action_dim
+        self.communication_manager = CommunicationManager()
 
         self.policy = ActorCritic(
             obs_dim=obs_dim,
@@ -43,12 +45,28 @@ class IPPOAgent:
         )
 
         self.update_count = 0
+
+    def _build_policy_obs(self, obs):
+        if isinstance(obs, list):
+            obs = np.array(obs)
+        obs = np.asarray(obs, dtype=np.float32)
+        if obs.ndim == 1:
+            obs = obs[None, :]
+
+        # Already policy-ready (e.g., from stored training chunks).
+        if obs.shape[-1] == self.obs_dim:
+            return obs
+
+        # Environment raw observation path.
+        if obs.shape[-1] == config.BASE_OBS_DIM:
+            return self.communication_manager.build_policy_obs(obs)
+
+        raise ValueError(f"Unexpected observation dim: {obs.shape[-1]}, expected {self.obs_dim} or {config.BASE_OBS_DIM}")
     
     
     def select_action(self, obs, hidden_in=None, deterministic=False):
-        if isinstance(obs, list):
-            obs = np.array(obs)
-        obs_tensor = torch.FloatTensor(obs).to(self.device)
+        policy_obs = self._build_policy_obs(obs)
+        obs_tensor = torch.FloatTensor(policy_obs).to(self.device)
         hidden_t = None
         if config.USE_GRU:
             if hidden_in is None:
@@ -64,13 +82,12 @@ class IPPOAgent:
         values = values.cpu().numpy().squeeze()
         if hidden_out is not None:
             hidden_out = hidden_out.squeeze(0).cpu().numpy()
-        return actions, log_probs, values, hidden_out
+        return actions, log_probs, values, hidden_out, policy_obs
 
 
     def evaluate_value(self, obs, hidden_in=None):
-        if isinstance(obs, list):
-            obs = np.array(obs)
-        obs_tensor = torch.FloatTensor(obs).to(self.device)
+        policy_obs = self._build_policy_obs(obs)
+        obs_tensor = torch.FloatTensor(policy_obs).to(self.device)
         hidden_t = None
         if config.USE_GRU and hidden_in is not None:
             hidden_t = torch.FloatTensor(hidden_in).to(self.device).unsqueeze(0)
